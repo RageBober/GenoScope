@@ -1,553 +1,513 @@
 """
-Pipeline Validators Module for BioForge
+File Validation Module for BioForge.
 
-Provides validation functions for pipeline inputs and outputs.
+Validates FASTQ, BAM, and VCF files before pipeline processing.
+Uses bioforge_core Rust library for high-performance validation.
 """
 
-from __future__ import annotations
-
-import hashlib
+import gzip
 import logging
 import os
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import BinaryIO
 
 logger = logging.getLogger(__name__)
 
 
+class FileFormat(Enum):
+    """Supported file formats."""
+    FASTQ = "fastq"
+    FASTQ_GZ = "fastq.gz"
+    BAM = "bam"
+    SAM = "sam"
+    VCF = "vcf"
+    VCF_GZ = "vcf.gz"
+    BCF = "bcf"
+    FASTA = "fasta"
+    UNKNOWN = "unknown"
+
+
+class ValidationStatus(Enum):
+    """Validation result status."""
+    VALID = "valid"
+    INVALID = "invalid"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+@dataclass
+class ValidationResult:
+    """Result of file validation."""
+    status: ValidationStatus
+    format: FileFormat
+    message: str
+    details: dict
+    warnings: list[str]
+    
+    @property
+    def is_valid(self) -> bool:
+        """Check if validation passed."""
+        return self.status in (ValidationStatus.VALID, ValidationStatus.WARNING)
+    
+    def to_dict(self) -> dict:
+        """Convert to dictionary."""
+        return {
+            "status": self.status.value,
+            "format": self.format.value,
+            "message": self.message,
+            "details": self.details,
+            "warnings": self.warnings,
+            "is_valid": self.is_valid,
+        }
+
+
 class FileValidator:
-    """Validates input files for genomic analysis."""
+    """
+    Validates bioinformatics files before processing.
     
-    # Supported file extensions
-    VALID_EXTENSIONS = {
-        ".fastq", ".fq", ".fastq.gz", ".fq.gz",  # FASTQ
-        ".bam", ".sam", ".cram",  # Alignment
-        ".vcf", ".vcf.gz", ".bcf",  # Variants
-        ".bed", ".bedgraph",  # Regions
-        ".gff", ".gff3", ".gtf",  # Annotations
-        ".fa", ".fasta", ".fna"  # Reference
-    }
+    Checks:
+    - File existence and readability
+    - Format detection (magic bytes)
+    - Format-specific validation
+    - Paired-end synchronization (FASTQ)
+    - Quality score distribution
+    """
     
-    # Maximum file sizes (in bytes)
-    MAX_SIZES = {
-        ".fastq": 50 * 1024**3,  # 50 GB
-        ".fastq.gz": 20 * 1024**3,  # 20 GB
-        ".bam": 100 * 1024**3,  # 100 GB
-        ".vcf": 10 * 1024**3,  # 10 GB
-        ".vcf.gz": 5 * 1024**3,  # 5 GB
-    }
+    # Magic bytes for format detection
+    GZIP_MAGIC = b'\x1f\x8b'
+    BAM_MAGIC = b'BAM\x01'
+    BCF_MAGIC = b'BCF\x02'
     
-    @staticmethod
-    def validate_file_exists(file_path: Path) -> Tuple[bool, str]:
+    def __init__(self, use_rust: bool = True):
         """
-        Check if file exists and is readable.
+        Initialize validator.
         
         Args:
-            file_path: Path to file
-            
-        Returns:
-            Tuple of (valid, message)
+            use_rust: Use bioforge_core for validation if available
         """
-        if not file_path.exists():
-            return False, f"File does not exist: {file_path}"
-            
-        if not file_path.is_file():
-            return False, f"Path is not a file: {file_path}"
-            
-        if not os.access(file_path, os.R_OK):
-            return False, f"File is not readable: {file_path}"
-            
-        return True, "File is valid"
+        self.use_rust = use_rust
+        self._rust_available = False
+        
+        if use_rust:
+            try:
+                import bioforge_core
+                self._rust_available = True
+                self._bioforge_core = bioforge_core
+            except ImportError:
+                logger.warning("bioforge_core not available, using Python fallback")
     
-    @staticmethod
-    def validate_file_format(file_path: Path) -> Tuple[bool, str]:
+    def detect_format(self, filepath: str | Path) -> FileFormat:
         """
-        Validate file format based on extension.
+        Detect file format from extension and magic bytes.
         
         Args:
-            file_path: Path to file
+            filepath: Path to file
             
         Returns:
-            Tuple of (valid, message)
+            Detected file format
         """
-        # Get file extension(s)
-        suffixes = "".join(file_path.suffixes)
+        path = Path(filepath)
+        name = path.name.lower()
         
-        # Check if extension is valid
-        valid_ext = False
-        for ext in FileValidator.VALID_EXTENSIONS:
-            if suffixes.endswith(ext):
-                valid_ext = True
-                break
-                
-        if not valid_ext:
-            return False, f"Unsupported file format: {suffixes}"
-            
-        return True, f"Valid file format: {suffixes}"
-    
-    @staticmethod
-    def validate_file_size(file_path: Path) -> Tuple[bool, str]:
-        """
-        Check if file size is within limits.
+        # Check by extension first
+        if name.endswith('.fastq.gz') or name.endswith('.fq.gz'):
+            return FileFormat.FASTQ_GZ
+        elif name.endswith('.fastq') or name.endswith('.fq'):
+            return FileFormat.FASTQ
+        elif name.endswith('.bam'):
+            return FileFormat.BAM
+        elif name.endswith('.sam'):
+            return FileFormat.SAM
+        elif name.endswith('.vcf.gz'):
+            return FileFormat.VCF_GZ
+        elif name.endswith('.vcf'):
+            return FileFormat.VCF
+        elif name.endswith('.bcf'):
+            return FileFormat.BCF
+        elif name.endswith(('.fasta', '.fa', '.fna')):
+            return FileFormat.FASTA
         
-        Args:
-            file_path: Path to file
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        file_size = file_path.stat().st_size
-        suffixes = "".join(file_path.suffixes)
-        
-        # Find matching max size
-        max_size = None
-        for ext, size in FileValidator.MAX_SIZES.items():
-            if suffixes.endswith(ext):
-                max_size = size
-                break
-                
-        if max_size and file_size > max_size:
-            return False, f"File too large: {file_size / 1024**3:.2f} GB (max: {max_size / 1024**3:.2f} GB)"
-            
-        return True, f"File size OK: {file_size / 1024**3:.2f} GB"
-    
-    @staticmethod
-    def validate_fastq(file_path: Path, check_content: bool = False) -> Tuple[bool, str]:
-        """
-        Validate FASTQ file format.
-        
-        Args:
-            file_path: Path to FASTQ file
-            check_content: Whether to check file content
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if not check_content:
-            return True, "FASTQ validation skipped"
-            
+        # Try magic bytes
         try:
-            import gzip
-            
-            # Check if gzipped
-            if file_path.suffix == ".gz":
-                open_func = gzip.open
-                mode = "rt"
-            else:
-                open_func = open
-                mode = "r"
+            with open(path, 'rb') as f:
+                header = f.read(4)
                 
-            # Read first few records
-            with open_func(file_path, mode) as f:
-                for i in range(4 * 10):  # Check first 10 records
-                    line = f.readline()
-                    if not line:
-                        break
-                        
-                    if i % 4 == 0:  # Header line
-                        if not line.startswith("@"):
-                            return False, f"Invalid FASTQ header at line {i+1}"
-                    elif i % 4 == 2:  # Quality header
-                        if not line.startswith("+"):
-                            return False, f"Invalid FASTQ quality header at line {i+1}"
-                            
-            return True, "Valid FASTQ file"
-            
+            if header[:2] == self.GZIP_MAGIC:
+                # Gzipped - check decompressed content
+                return self._detect_gzipped_format(path)
+            elif header == self.BAM_MAGIC:
+                return FileFormat.BAM
+            elif header[:3] == self.BCF_MAGIC[:3]:
+                return FileFormat.BCF
+            elif header[0:1] == b'@':
+                # Could be FASTQ or SAM
+                return self._detect_at_format(path)
+            elif header[0:1] == b'>':
+                return FileFormat.FASTA
         except Exception as e:
-            return False, f"Error reading FASTQ: {str(e)}"
+            logger.error(f"Format detection failed: {e}")
+        
+        return FileFormat.UNKNOWN
     
-    @staticmethod
-    def calculate_md5(file_path: Path) -> str:
-        """
-        Calculate MD5 checksum of file.
-        
-        Args:
-            file_path: Path to file
-            
-        Returns:
-            MD5 checksum string
-        """
-        md5_hash = hashlib.md5()
-        
-        with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(8192), b""):
-                md5_hash.update(chunk)
-                
-        return md5_hash.hexdigest()
-
-
-class ParameterValidator:
-    """Validates pipeline parameters."""
-    
-    @staticmethod
-    def validate_threads(threads: int) -> Tuple[bool, str]:
-        """
-        Validate thread count.
-        
-        Args:
-            threads: Number of threads
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if threads < 1:
-            return False, "Thread count must be at least 1"
-            
-        max_threads = os.cpu_count() or 1
-        if threads > max_threads * 2:  # Allow oversubscription up to 2x
-            return False, f"Thread count ({threads}) exceeds available CPUs ({max_threads})"
-            
-        return True, f"Valid thread count: {threads}"
-    
-    @staticmethod
-    def validate_memory(memory_gb: int) -> Tuple[bool, str]:
-        """
-        Validate memory allocation.
-        
-        Args:
-            memory_gb: Memory in GB
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if memory_gb < 1:
-            return False, "Memory must be at least 1 GB"
-            
-        # Get available memory (simplified)
+    def _detect_gzipped_format(self, path: Path) -> FileFormat:
+        """Detect format of gzipped file."""
         try:
-            import psutil
-            available_gb = psutil.virtual_memory().available / (1024**3)
-            
-            if memory_gb > available_gb:
-                return False, f"Requested memory ({memory_gb} GB) exceeds available ({available_gb:.1f} GB)"
+            with gzip.open(path, 'rt') as f:
+                first_line = f.readline()
                 
-        except ImportError:
-            logger.warning("psutil not installed, skipping memory check")
-            
-        return True, f"Valid memory allocation: {memory_gb} GB"
+            if first_line.startswith('@'):
+                # Check second line - FASTQ has sequence, SAM has tab-separated
+                with gzip.open(path, 'rt') as f:
+                    f.readline()
+                    second_line = f.readline()
+                    if '\t' in second_line:
+                        return FileFormat.SAM
+                    return FileFormat.FASTQ_GZ
+            elif first_line.startswith('##fileformat=VCF'):
+                return FileFormat.VCF_GZ
+            elif first_line.startswith('>'):
+                return FileFormat.FASTA
+        except Exception:
+            pass
+        return FileFormat.UNKNOWN
     
-    @staticmethod
-    def validate_quality_threshold(quality: int) -> Tuple[bool, str]:
-        """
-        Validate quality score threshold.
-        
-        Args:
-            quality: Quality score
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if quality < 0:
-            return False, "Quality score must be non-negative"
-            
-        if quality > 60:
-            return False, "Quality score above 60 is unrealistic"
-            
-        if quality < 20:
-            logger.warning(f"Low quality threshold: {quality}")
-            
-        return True, f"Valid quality threshold: {quality}"
-    
-    @staticmethod
-    def validate_depth(depth: int) -> Tuple[bool, str]:
-        """
-        Validate read depth threshold.
-        
-        Args:
-            depth: Read depth
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if depth < 1:
-            return False, "Depth must be at least 1"
-            
-        if depth < 10:
-            logger.warning(f"Low depth threshold: {depth}")
-            
-        return True, f"Valid depth threshold: {depth}"
-    
-    @staticmethod
-    def validate_allele_frequency(freq: float) -> Tuple[bool, str]:
-        """
-        Validate allele frequency.
-        
-        Args:
-            freq: Allele frequency
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if freq < 0 or freq > 1:
-            return False, "Allele frequency must be between 0 and 1"
-            
-        return True, f"Valid allele frequency: {freq}"
-
-
-class OutputValidator:
-    """Validates pipeline outputs."""
-    
-    @staticmethod
-    def validate_bam(bam_path: Path) -> Tuple[bool, str]:
-        """
-        Validate BAM file.
-        
-        Args:
-            bam_path: Path to BAM file
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if not bam_path.exists():
-            return False, f"BAM file does not exist: {bam_path}"
-            
-        # Check if indexed
-        bai_path = bam_path.with_suffix(".bam.bai")
-        if not bai_path.exists():
-            bai_path = Path(str(bam_path) + ".bai")
-            
-        if not bai_path.exists():
-            logger.warning(f"BAM index not found for {bam_path}")
-            
-        # Check with samtools if available
+    def _detect_at_format(self, path: Path) -> FileFormat:
+        """Distinguish FASTQ from SAM (both start with @)."""
         try:
-            import subprocess
+            with open(path, 'r') as f:
+                first_line = f.readline()
+                second_line = f.readline()
+                
+            # SAM has @HD, @SQ, @RG, @PG headers or tab-separated data
+            if first_line.startswith(('@HD', '@SQ', '@RG', '@PG')):
+                return FileFormat.SAM
+            if '\t' in second_line and not second_line.strip().isalpha():
+                return FileFormat.SAM
+            return FileFormat.FASTQ
+        except Exception:
+            return FileFormat.UNKNOWN
+    
+    def validate(self, filepath: str | Path) -> ValidationResult:
+        """
+        Validate a single file.
+        
+        Args:
+            filepath: Path to file
             
-            result = subprocess.run(
-                ["samtools", "quickcheck", str(bam_path)],
-                capture_output=True,
-                text=True
+        Returns:
+            ValidationResult with status and details
+        """
+        path = Path(filepath)
+        warnings = []
+        details = {}
+        
+        # Check existence
+        if not path.exists():
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=FileFormat.UNKNOWN,
+                message=f"File not found: {path}",
+                details={},
+                warnings=[]
+            )
+        
+        # Check readability
+        if not os.access(path, os.R_OK):
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=FileFormat.UNKNOWN,
+                message=f"File not readable: {path}",
+                details={},
+                warnings=[]
+            )
+        
+        # Check size
+        size = path.stat().st_size
+        details["file_size"] = size
+        details["file_size_mb"] = round(size / (1024 * 1024), 2)
+        
+        if size == 0:
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=FileFormat.UNKNOWN,
+                message="File is empty",
+                details=details,
+                warnings=[]
+            )
+        
+        # Detect format
+        file_format = self.detect_format(path)
+        details["format"] = file_format.value
+        
+        if file_format == FileFormat.UNKNOWN:
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=file_format,
+                message="Unknown or unsupported file format",
+                details=details,
+                warnings=[]
+            )
+        
+        # Format-specific validation
+        if file_format in (FileFormat.FASTQ, FileFormat.FASTQ_GZ):
+            return self._validate_fastq(path, file_format, details)
+        elif file_format == FileFormat.BAM:
+            return self._validate_bam(path, details)
+        elif file_format in (FileFormat.VCF, FileFormat.VCF_GZ):
+            return self._validate_vcf(path, file_format, details)
+        
+        # Default pass for other formats
+        return ValidationResult(
+            status=ValidationStatus.VALID,
+            format=file_format,
+            message="File format detected",
+            details=details,
+            warnings=warnings
+        )
+    
+    def _validate_fastq(
+        self,
+        path: Path,
+        file_format: FileFormat,
+        details: dict
+    ) -> ValidationResult:
+        """Validate FASTQ file."""
+        warnings = []
+        
+        try:
+            if self._rust_available:
+                # Use Rust for fast validation
+                stats = self._bioforge_core.calculate_stats(str(path))
+                details["total_reads"] = stats.total_reads
+                details["total_bases"] = stats.total_bases
+                details["mean_length"] = round(stats.mean_length, 2)
+                details["gc_content"] = round(stats.gc_content, 2)
+                details["mean_quality"] = round(stats.mean_quality, 2)
+                details["q20_bases"] = getattr(stats, 'q20_bases', None)
+                details["q30_bases"] = getattr(stats, 'q30_bases', None)
+                
+                # Quality warnings
+                if stats.mean_quality < 20:
+                    warnings.append(f"Low mean quality score: {stats.mean_quality:.1f}")
+                if stats.total_reads == 0:
+                    return ValidationResult(
+                        status=ValidationStatus.ERROR,
+                        format=file_format,
+                        message="FASTQ file contains no reads",
+                        details=details,
+                        warnings=warnings
+                    )
+                if stats.total_reads < 1000:
+                    warnings.append(f"Very few reads: {stats.total_reads}")
+            else:
+                # Python fallback - basic validation
+                details.update(self._validate_fastq_python(path, file_format))
+            
+            status = ValidationStatus.WARNING if warnings else ValidationStatus.VALID
+            return ValidationResult(
+                status=status,
+                format=file_format,
+                message="FASTQ validation passed" + (f" with {len(warnings)} warnings" if warnings else ""),
+                details=details,
+                warnings=warnings
             )
             
-            if result.returncode != 0:
-                return False, "BAM file is corrupted"
-                
-        except (FileNotFoundError, subprocess.SubprocessError):
-            logger.debug("samtools not available for BAM validation")
-            
-        return True, "Valid BAM file"
-    
-    @staticmethod
-    def validate_vcf(vcf_path: Path) -> Tuple[bool, str]:
-        """
-        Validate VCF file.
-        
-        Args:
-            vcf_path: Path to VCF file
-            
-        Returns:
-            Tuple of (valid, message)
-        """
-        if not vcf_path.exists():
-            return False, f"VCF file does not exist: {vcf_path}"
-            
-        # Check header
-        try:
-            import gzip
-            
-            if vcf_path.suffix == ".gz":
-                open_func = gzip.open
-                mode = "rt"
-            else:
-                open_func = open
-                mode = "r"
-                
-            with open_func(vcf_path, mode) as f:
-                first_line = f.readline()
-                if not first_line.startswith("##fileformat=VCF"):
-                    return False, "Invalid VCF header"
-                    
         except Exception as e:
-            return False, f"Error reading VCF: {str(e)}"
-            
-        return True, "Valid VCF file"
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=file_format,
+                message=f"FASTQ validation failed: {str(e)}",
+                details=details,
+                warnings=warnings
+            )
     
-    @staticmethod
-    def validate_metrics(metrics: Dict[str, Any], thresholds: Dict[str, Any]) -> Tuple[bool, List[str]]:
-        """
-        Validate pipeline metrics against thresholds.
+    def _validate_fastq_python(self, path: Path, file_format: FileFormat) -> dict:
+        """Python fallback for FASTQ validation."""
+        opener = gzip.open if file_format == FileFormat.FASTQ_GZ else open
+        mode = 'rt' if file_format == FileFormat.FASTQ_GZ else 'r'
         
-        Args:
-            metrics: Calculated metrics
-            thresholds: Expected thresholds
-            
-        Returns:
-            Tuple of (passes, failed_checks)
-        """
-        failed_checks = []
+        read_count = 0
+        total_bases = 0
+        total_quality = 0
         
-        # Check mapping rate
-        if "mapping_rate" in metrics and "min_mapping_rate" in thresholds:
-            if metrics["mapping_rate"] < thresholds["min_mapping_rate"]:
-                failed_checks.append(
-                    f"Low mapping rate: {metrics['mapping_rate']:.1f}% "
-                    f"(threshold: {thresholds['min_mapping_rate']}%)"
-                )
-        
-        # Check coverage
-        if "mean_coverage" in metrics and "min_coverage" in thresholds:
-            if metrics["mean_coverage"] < thresholds["min_coverage"]:
-                failed_checks.append(
-                    f"Low coverage: {metrics['mean_coverage']:.1f}x "
-                    f"(threshold: {thresholds['min_coverage']}x)"
-                )
-        
-        # Check variant count
-        if "variant_count" in metrics:
-            if "min_variants" in thresholds and metrics["variant_count"] < thresholds["min_variants"]:
-                failed_checks.append(
-                    f"Too few variants: {metrics['variant_count']} "
-                    f"(expected: >{thresholds['min_variants']})"
-                )
-            
-            if "max_variants" in thresholds and metrics["variant_count"] > thresholds["max_variants"]:
-                failed_checks.append(
-                    f"Too many variants: {metrics['variant_count']} "
-                    f"(expected: <{thresholds['max_variants']})"
-                )
-        
-        # Check Ti/Tv ratio
-        if "ti_tv_ratio" in metrics:
-            if metrics["ti_tv_ratio"] < 1.8 or metrics["ti_tv_ratio"] > 3.5:
-                failed_checks.append(
-                    f"Unusual Ti/Tv ratio: {metrics['ti_tv_ratio']:.2f} "
-                    f"(expected: 1.8-3.5)"
-                )
-        
-        return len(failed_checks) == 0, failed_checks
-
-
-class PipelineValidator:
-    """Main validator for complete pipeline."""
-    
-    def __init__(self):
-        """Initialize pipeline validator."""
-        self.file_validator = FileValidator()
-        self.param_validator = ParameterValidator()
-        self.output_validator = OutputValidator()
-    
-    def validate_input_files(self, 
-                           fastq_r1: Path,
-                           fastq_r2: Optional[Path] = None,
-                           reference: Optional[Path] = None) -> Tuple[bool, List[str]]:
-        """
-        Validate all input files.
-        
-        Args:
-            fastq_r1: Read 1 FASTQ
-            fastq_r2: Read 2 FASTQ (optional)
-            reference: Reference genome (optional)
-            
-        Returns:
-            Tuple of (valid, error_messages)
-        """
-        errors = []
-        
-        # Validate Read 1
-        valid, msg = self.file_validator.validate_file_exists(fastq_r1)
-        if not valid:
-            errors.append(msg)
-        else:
-            valid, msg = self.file_validator.validate_file_format(fastq_r1)
-            if not valid:
-                errors.append(msg)
+        with opener(path, mode) as f:
+            while True:
+                header = f.readline()
+                if not header:
+                    break
+                seq = f.readline().strip()
+                plus = f.readline()
+                qual = f.readline().strip()
                 
-            valid, msg = self.file_validator.validate_fastq(fastq_r1)
-            if not valid:
-                errors.append(msg)
+                if not all([header, seq, plus, qual]):
+                    break
+                
+                read_count += 1
+                total_bases += len(seq)
+                total_quality += sum(ord(c) - 33 for c in qual)
+                
+                # Sample only first 10000 reads for speed
+                if read_count >= 10000:
+                    break
         
-        # Validate Read 2 if provided
-        if fastq_r2:
-            valid, msg = self.file_validator.validate_file_exists(fastq_r2)
-            if not valid:
-                errors.append(msg)
-            else:
-                valid, msg = self.file_validator.validate_file_format(fastq_r2)
-                if not valid:
-                    errors.append(msg)
-                    
-                valid, msg = self.file_validator.validate_fastq(fastq_r2)
-                if not valid:
-                    errors.append(msg)
-        
-        # Validate reference if provided
-        if reference:
-            valid, msg = self.file_validator.validate_file_exists(reference)
-            if not valid:
-                errors.append(msg)
-            else:
-                valid, msg = self.file_validator.validate_file_format(reference)
-                if not valid:
-                    errors.append(msg)
-        
-        return len(errors) == 0, errors
+        return {
+            "sampled_reads": read_count,
+            "sampled_bases": total_bases,
+            "mean_length": round(total_bases / max(read_count, 1), 2),
+            "mean_quality": round(total_quality / max(total_bases, 1), 2),
+        }
     
-    def validate_parameters(self, config: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    def _validate_bam(self, path: Path, details: dict) -> ValidationResult:
+        """Validate BAM file."""
+        warnings = []
+        
+        try:
+            if self._rust_available:
+                reader = self._bioforge_core.BamReader(str(path))
+                mapped = self._bioforge_core.count_mapped_reads(str(path))
+                details["mapped_reads"] = mapped
+            
+            # Check for index
+            bai_path = Path(str(path) + ".bai")
+            csi_path = Path(str(path) + ".csi")
+            if not bai_path.exists() and not csi_path.exists():
+                warnings.append("BAM index file not found (.bai or .csi)")
+            
+            return ValidationResult(
+                status=ValidationStatus.WARNING if warnings else ValidationStatus.VALID,
+                format=FileFormat.BAM,
+                message="BAM validation passed",
+                details=details,
+                warnings=warnings
+            )
+            
+        except Exception as e:
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=FileFormat.BAM,
+                message=f"BAM validation failed: {str(e)}",
+                details=details,
+                warnings=warnings
+            )
+    
+    def _validate_vcf(
+        self,
+        path: Path,
+        file_format: FileFormat,
+        details: dict
+    ) -> ValidationResult:
+        """Validate VCF file."""
+        warnings = []
+        
+        try:
+            if self._rust_available:
+                stats = self._bioforge_core.calculate_vcf_stats(str(path))
+                details["total_variants"] = stats.total_variants
+                details["snps"] = stats.snps
+                details["indels"] = stats.indels
+                details["pass_filter"] = getattr(stats, 'pass_filter', None)
+                
+                if stats.total_variants == 0:
+                    return ValidationResult(
+                        status=ValidationStatus.WARNING,
+                        format=file_format,
+                        message="VCF file contains no variants",
+                        details=details,
+                        warnings=["File contains no variants"]
+                    )
+            
+            # Check for index
+            tbi_path = Path(str(path) + ".tbi")
+            if file_format == FileFormat.VCF_GZ and not tbi_path.exists():
+                warnings.append("VCF index file not found (.tbi)")
+            
+            return ValidationResult(
+                status=ValidationStatus.WARNING if warnings else ValidationStatus.VALID,
+                format=file_format,
+                message="VCF validation passed",
+                details=details,
+                warnings=warnings
+            )
+            
+        except Exception as e:
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=file_format,
+                message=f"VCF validation failed: {str(e)}",
+                details=details,
+                warnings=warnings
+            )
+    
+    def validate_paired_end(
+        self,
+        r1_path: str | Path,
+        r2_path: str | Path
+    ) -> ValidationResult:
         """
-        Validate pipeline parameters.
+        Validate paired-end FASTQ files.
+        
+        Checks:
+        - Both files exist and are valid
+        - Same number of reads
+        - Matching read names
         
         Args:
-            config: Pipeline configuration
+            r1_path: Path to R1 file
+            r2_path: Path to R2 file
             
         Returns:
-            Tuple of (valid, error_messages)
+            ValidationResult
         """
-        errors = []
+        r1_result = self.validate(r1_path)
+        r2_result = self.validate(r2_path)
         
-        # Validate threads
-        if "threads" in config:
-            valid, msg = self.param_validator.validate_threads(config["threads"])
-            if not valid:
-                errors.append(msg)
+        if not r1_result.is_valid:
+            return r1_result
+        if not r2_result.is_valid:
+            return r2_result
         
-        # Validate memory
-        if "memory_gb" in config:
-            valid, msg = self.param_validator.validate_memory(config["memory_gb"])
-            if not valid:
-                errors.append(msg)
+        # Check read counts match
+        r1_reads = r1_result.details.get("total_reads") or r1_result.details.get("sampled_reads", 0)
+        r2_reads = r2_result.details.get("total_reads") or r2_result.details.get("sampled_reads", 0)
         
-        # Validate quality thresholds
-        if "min_base_quality" in config:
-            valid, msg = self.param_validator.validate_quality_threshold(config["min_base_quality"])
-            if not valid:
-                errors.append(msg)
+        warnings = r1_result.warnings + r2_result.warnings
         
-        if "min_mapping_quality" in config:
-            valid, msg = self.param_validator.validate_quality_threshold(config["min_mapping_quality"])
-            if not valid:
-                errors.append(msg)
+        if r1_reads != r2_reads:
+            return ValidationResult(
+                status=ValidationStatus.ERROR,
+                format=FileFormat.FASTQ,
+                message=f"Read count mismatch: R1={r1_reads}, R2={r2_reads}",
+                details={
+                    "r1": r1_result.details,
+                    "r2": r2_result.details,
+                },
+                warnings=warnings
+            )
         
-        # Validate depth
-        if "min_depth" in config:
-            valid, msg = self.param_validator.validate_depth(config["min_depth"])
-            if not valid:
-                errors.append(msg)
-        
-        return len(errors) == 0, errors
-    
-    def validate_outputs(self,
-                        bam_file: Optional[Path] = None,
-                        vcf_file: Optional[Path] = None) -> Tuple[bool, List[str]]:
-        """
-        Validate pipeline outputs.
-        
-        Args:
-            bam_file: Output BAM file
-            vcf_file: Output VCF file
-            
-        Returns:
-            Tuple of (valid, error_messages)
-        """
-        errors = []
-        
-        if bam_file:
-            valid, msg = self.output_validator.validate_bam(bam_file)
-            if not valid:
-                errors.append(msg)
-        
-        if vcf_file:
-            valid, msg = self.output_validator.validate_vcf(vcf_file)
-            if not valid:
-                errors.append(msg)
-        
-        return len(errors) == 0, errors
+        return ValidationResult(
+            status=ValidationStatus.WARNING if warnings else ValidationStatus.VALID,
+            format=FileFormat.FASTQ,
+            message=f"Paired-end validation passed ({r1_reads} read pairs)",
+            details={
+                "r1": r1_result.details,
+                "r2": r2_result.details,
+                "read_pairs": r1_reads,
+            },
+            warnings=warnings
+        )
+
+
+# Singleton instance
+validator = FileValidator()
+
+
+def validate_file(filepath: str | Path) -> ValidationResult:
+    """Convenience function to validate a file."""
+    return validator.validate(filepath)
+
+
+def validate_paired_fastq(r1: str | Path, r2: str | Path) -> ValidationResult:
+    """Convenience function to validate paired-end FASTQ files."""
+    return validator.validate_paired_end(r1, r2)

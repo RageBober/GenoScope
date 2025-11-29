@@ -1,13 +1,27 @@
-"""External database integrations."""
+"""
+BioForge External Integrations.
 
-from .clinvar import ClinVarAPI
-from .gnomad import GnomADAPI
-from .dbsnp import DbSNPAPI
-from .vcf_processor import VCFProcessor
+Provides clients for external bioinformatics databases:
+- ClinVar: Clinical variant significance
+- gnomAD: Population allele frequencies
+- Annotation: Unified variant annotation service
+"""
+
+from .clinvar import ClinVarAPI, clinvar_api, get_clinical_significance
+from .gnomad import GnomADAPI, gnomad_api, get_variant_frequency
+from .annotation import VariantAnnotator, annotator, annotate_variant
 
 __all__ = [
+    # ClinVar
     "ClinVarAPI",
+    "clinvar_api",
+    "get_clinical_significance",
+    # gnomAD
     "GnomADAPI", 
-    "DbSNPAPI",
-    "VCFProcessor",
+    "gnomad_api",
+    "get_variant_frequency",
+    # Annotation service
+    "VariantAnnotator",
+    "annotator",
+    "annotate_variant",
 ]

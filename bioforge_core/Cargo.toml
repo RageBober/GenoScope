@@ -10,8 +10,8 @@ name = "bioforge_core"
 crate-type = ["cdylib"]
 
 [dependencies]
-# Python bindings
-pyo3 = { version = "0.22", features = ["extension-module"] }
+# Python bindings - using abi3 for forward compatibility with Python 3.14+
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
 
 # Bioinformatics
 noodles = { version = "0.83", features = ["bam", "sam", "vcf", "bcf", "fasta", "fastq"] }
