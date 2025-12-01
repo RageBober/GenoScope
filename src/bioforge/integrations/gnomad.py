@@ -1,94 +1,122 @@
-"""
-gnomAD (Genome Aggregation Database) API Integration.
+"""gnomAD Integration for BioForge.
 
-Uses the gnomAD GraphQL API for real population frequency data.
-API Documentation: https://gnomad.broadinstitute.org/api
+Multi-source implementation with fallback:
+1. Primary: gnomAD GraphQL API (v4 schema)
+2. Fallback: MyVariant.info API (includes gnomAD data)
+
+gnomAD GraphQL API is unofficial and schema changes frequently.
+MyVariant.info provides stable access to gnomAD annotations.
 """
 
 import logging
 from typing import Any
-from functools import lru_cache
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
+# API endpoints
+GNOMAD_API_URL = "https://gnomad.broadinstitute.org/api"
+MYVARIANT_API_URL = "https://myvariant.info/v1"
+
 
 class GnomADAPI:
     """
-    gnomAD API client for population frequency data.
+    Client for querying gnomAD population frequency data.
     
-    Uses GraphQL API - no authentication required.
-    Rate limit: Be respectful, add delays for batch queries.
+    Uses gnomAD GraphQL as primary source with MyVariant.info fallback.
     """
-    
-    GRAPHQL_URL = "https://gnomad.broadinstitute.org/api"
-    
+
     def __init__(self, timeout: float = 30.0):
-        """Initialize gnomAD API client."""
         self.timeout = timeout
         self._client: httpx.AsyncClient | None = None
-    
+
     async def _get_client(self) -> httpx.AsyncClient:
-        """Get or create async HTTP client."""
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(
-                timeout=self.timeout,
-                headers={"Content-Type": "application/json"}
-            )
+            self._client = httpx.AsyncClient(timeout=self.timeout)
         return self._client
-    
+
     async def close(self) -> None:
-        """Close the HTTP client."""
         if self._client and not self._client.is_closed:
             await self._client.aclose()
-    
+
     async def get_variant(
         self,
-        chromosome: str,
-        position: int,
+        chrom: str,
+        pos: int,
         ref: str,
         alt: str,
-        dataset: str = "gnomad_r4"
+        reference_genome: str = "GRCh38",
     ) -> dict[str, Any] | None:
         """
-        Get variant information by genomic coordinates.
-        
+        Get variant population frequency from gnomAD.
+
+        Tries gnomAD GraphQL first, falls back to MyVariant.info.
+
         Args:
-            chromosome: Chromosome (e.g., "1", "X", "chr1")
-            position: Genomic position (1-based)
+            chrom: Chromosome (e.g., "1", "X")
+            pos: Position (1-based)
             ref: Reference allele
-            alt: Alternative allele
-            dataset: gnomAD dataset version (gnomad_r3, gnomad_r4)
-            
+            alt: Alternate allele
+            reference_genome: GRCh37 or GRCh38
+
         Returns:
-            Dict with population frequency data or None if not found
+            Dict with allele frequencies or None if not found
         """
-        # Normalize chromosome (remove 'chr' prefix if present)
-        chrom = chromosome.replace("chr", "")
-        variant_id = f"{chrom}-{position}-{ref}-{alt}"
+        # Normalize chromosome
+        chrom = str(chrom).replace("chr", "")
+
+        # Try gnomAD GraphQL first
+        try:
+            result = await self._query_gnomad_graphql(
+                chrom, pos, ref, alt, reference_genome
+            )
+            if result:
+                return result
+        except Exception as e:
+            logger.warning(f"gnomAD GraphQL failed: {e}, trying MyVariant.info")
+
+        # Fallback to MyVariant.info
+        try:
+            result = await self._query_myvariant(chrom, pos, ref, alt)
+            if result:
+                return result
+        except Exception as e:
+            logger.error(f"MyVariant.info also failed: {e}")
+
+        return None
+
+    async def _query_gnomad_graphql(
+        self,
+        chrom: str,
+        pos: int,
+        ref: str,
+        alt: str,
+        reference_genome: str,
+    ) -> dict[str, Any] | None:
+        """Query gnomAD GraphQL API directly (v4 schema)."""
+        client = await self._get_client()
+
+        # Construct variant ID in gnomAD format: chr-pos-ref-alt
+        variant_id = f"{chrom}-{pos}-{ref}-{alt}"
         
+        # Select dataset based on reference genome
+        if reference_genome == "GRCh38":
+            dataset = "gnomad_r4"
+        else:
+            dataset = "gnomad_r2_1"  # GRCh37
+
+        # GraphQL query for gnomAD v4 schema
         query = """
-        query VariantQuery($variantId: String!, $datasetId: DatasetId!) {
-            variant(variantId: $variantId, dataset: $datasetId) {
+        query VariantInfo($variantId: String!, $dataset: DatasetId!) {
+            variant(variantId: $variantId, dataset: $dataset) {
                 variantId
+                reference_genome
                 chrom
                 pos
                 ref
                 alt
                 rsids
-                genome {
-                    ac
-                    an
-                    af
-                    homozygote_count
-                    populations {
-                        id
-                        ac
-                        an
-                        af
-                    }
-                }
                 exome {
                     ac
                     an
@@ -98,161 +126,281 @@ class GnomADAPI:
                         id
                         ac
                         an
-                        af
                     }
                 }
-                flags
-                clinvar_variant {
-                    clinical_significance
-                    clinvar_variation_id
-                    review_status
+                genome {
+                    ac
+                    an
+                    af
+                    homozygote_count
+                    populations {
+                        id
+                        ac
+                        an
+                    }
                 }
             }
         }
         """
-        
+
+        variables = {
+            "variantId": variant_id,
+            "dataset": dataset
+        }
+
         try:
-            client = await self._get_client()
             response = await client.post(
-                self.GRAPHQL_URL,
-                json={
-                    "query": query,
-                    "variables": {
-                        "variantId": variant_id,
-                        "datasetId": dataset
-                    }
-                }
+                GNOMAD_API_URL,
+                json={"query": query, "variables": variables}
             )
             response.raise_for_status()
             data = response.json()
-            
+
             if "errors" in data:
-                logger.warning(f"gnomAD query errors: {data['errors']}")
+                logger.warning(f"gnomAD GraphQL errors: {data['errors']}")
                 return None
-            
+
             variant_data = data.get("data", {}).get("variant")
             if not variant_data:
-                logger.info(f"Variant not found in gnomAD: {variant_id}")
                 return None
-            
-            return self._parse_variant_response(variant_data)
-            
+
+            return self._parse_gnomad_response(variant_data)
+
         except httpx.HTTPError as e:
             logger.error(f"gnomAD API error: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"gnomAD query failed: {e}")
-            return None
-    
-    def _parse_variant_response(self, data: dict) -> dict[str, Any]:
-        """Parse gnomAD API response into standardized format."""
+            raise
+
+    def _parse_gnomad_response(self, data: dict) -> dict[str, Any]:
+        """Parse gnomAD GraphQL response into standardized format."""
         result = {
             "variant_id": data.get("variantId"),
-            "chromosome": data.get("chrom"),
-            "position": data.get("pos"),
-            "ref": data.get("ref"),
-            "alt": data.get("alt"),
             "rsids": data.get("rsids", []),
-            "flags": data.get("flags", []),
+            "reference_genome": data.get("reference_genome"),
+            "source": "gnomad_graphql",
+        }
+
+        # Population ID mapping for gnomAD v4
+        pop_names = {
+            "afr": "African/African American",
+            "ami": "Amish",
+            "amr": "Latino/Admixed American",
+            "asj": "Ashkenazi Jewish",
+            "eas": "East Asian",
+            "fin": "Finnish",
+            "mid": "Middle Eastern",
+            "nfe": "Non-Finnish European",
+            "remaining": "Remaining",
+            "sas": "South Asian",
+        }
+
+        # Process exome data
+        if data.get("exome"):
+            exome = data["exome"]
+            result["exome"] = {
+                "ac": exome.get("ac", 0),
+                "an": exome.get("an", 0),
+                "af": exome.get("af", 0),
+                "homozygotes": exome.get("homozygote_count", 0),
+            }
+            
+            # Parse populations
+            populations = {}
+            for pop in exome.get("populations", []):
+                pop_id = pop.get("id", "").lower()
+                ac = pop.get("ac", 0)
+                an = pop.get("an", 0)
+                af = ac / an if an > 0 else 0
+                populations[pop_id] = {
+                    "name": pop_names.get(pop_id, pop_id),
+                    "ac": ac,
+                    "an": an,
+                    "af": af,
+                }
+            result["exome"]["populations"] = populations
+
+        # Process genome data
+        if data.get("genome"):
+            genome = data["genome"]
+            result["genome"] = {
+                "ac": genome.get("ac", 0),
+                "an": genome.get("an", 0),
+                "af": genome.get("af", 0),
+                "homozygotes": genome.get("homozygote_count", 0),
+            }
+            
+            # Parse populations
+            populations = {}
+            for pop in genome.get("populations", []):
+                pop_id = pop.get("id", "").lower()
+                ac = pop.get("ac", 0)
+                an = pop.get("an", 0)
+                af = ac / an if an > 0 else 0
+                populations[pop_id] = {
+                    "name": pop_names.get(pop_id, pop_id),
+                    "ac": ac,
+                    "an": an,
+                    "af": af,
+                }
+            result["genome"]["populations"] = populations
+
+        # Calculate combined frequency (prefer exome, then genome)
+        if result.get("exome", {}).get("af"):
+            result["global_af"] = result["exome"]["af"]
+            result["source_type"] = "exome"
+        elif result.get("genome", {}).get("af"):
+            result["global_af"] = result["genome"]["af"]
+            result["source_type"] = "genome"
+        else:
+            result["global_af"] = 0
+            result["source_type"] = "none"
+
+        return result
+
+    async def _query_myvariant(
+        self,
+        chrom: str,
+        pos: int,
+        ref: str,
+        alt: str,
+    ) -> dict[str, Any] | None:
+        """Query MyVariant.info API as fallback."""
+        client = await self._get_client()
+
+        # Construct HGVS-style variant ID for MyVariant.info
+        if len(ref) == 1 and len(alt) == 1:
+            # SNV: chr1:g.12345A>G
+            variant_id = f"chr{chrom}:g.{pos}{ref}>{alt}"
+        elif len(ref) > len(alt):
+            # Deletion
+            deleted = ref[len(alt):]
+            del_start = pos + len(alt)
+            del_end = del_start + len(deleted) - 1
+            if del_start == del_end:
+                variant_id = f"chr{chrom}:g.{del_start}del"
+            else:
+                variant_id = f"chr{chrom}:g.{del_start}_{del_end}del"
+        else:
+            # Insertion
+            inserted = alt[len(ref):]
+            ins_pos = pos + len(ref) - 1
+            variant_id = f"chr{chrom}:g.{ins_pos}_{ins_pos + 1}ins{inserted}"
+
+        try:
+            response = await client.get(
+                f"{MYVARIANT_API_URL}/variant/{variant_id}",
+                params={"fields": "gnomad_exome,gnomad_genome,dbsnp"}
+            )
+            
+            if response.status_code == 404:
+                return None
+                
+            response.raise_for_status()
+            data = response.json()
+            
+            return self._parse_myvariant_response(data)
+
+        except httpx.HTTPError as e:
+            logger.error(f"MyVariant.info API error: {e}")
+            raise
+
+    def _parse_myvariant_response(self, data: dict) -> dict[str, Any]:
+        """Parse MyVariant.info response into standardized format."""
+        result = {
+            "source": "myvariant",
         }
         
-        # Combine genome and exome frequencies
-        genome = data.get("genome") or {}
-        exome = data.get("exome") or {}
+        # Get rsID
+        if data.get("dbsnp", {}).get("rsid"):
+            result["rsids"] = [data["dbsnp"]["rsid"]]
         
-        # Prefer genome data, fallback to exome
-        if genome.get("af") is not None:
-            result["global_af"] = genome.get("af")
-            result["global_ac"] = genome.get("ac")
-            result["global_an"] = genome.get("an")
-            result["homozygotes"] = genome.get("homozygote_count")
-            result["populations"] = self._parse_populations(genome.get("populations", []))
-            result["source"] = "genome"
-        elif exome.get("af") is not None:
-            result["global_af"] = exome.get("af")
-            result["global_ac"] = exome.get("ac")
-            result["global_an"] = exome.get("an")
-            result["homozygotes"] = exome.get("homozygote_count")
-            result["populations"] = self._parse_populations(exome.get("populations", []))
-            result["source"] = "exome"
-        else:
-            result["global_af"] = None
-            result["populations"] = {}
-            result["source"] = None
+        # Process gnomAD exome data
+        if data.get("gnomad_exome"):
+            exome = data["gnomad_exome"]
+            af = exome.get("af", {})
+            
+            result["exome"] = {
+                "af": af.get("af", 0),
+                "ac": exome.get("ac", {}).get("ac", 0),
+                "an": exome.get("an", {}).get("an", 0),
+                "homozygotes": exome.get("hom", {}).get("hom", 0),
+            }
+            
+            # Population frequencies
+            populations = {}
+            pop_keys = ["afr", "amr", "asj", "eas", "fin", "nfe", "oth", "sas"]
+            for pop in pop_keys:
+                pop_af = af.get(f"af_{pop}", 0)
+                if pop_af:
+                    populations[pop] = {"af": pop_af}
+            result["exome"]["populations"] = populations
         
-        # ClinVar data if present
-        clinvar = data.get("clinvar_variant")
-        if clinvar:
-            result["clinvar"] = {
-                "significance": clinvar.get("clinical_significance"),
-                "variation_id": clinvar.get("clinvar_variation_id"),
-                "review_status": clinvar.get("review_status"),
+        # Process gnomAD genome data
+        if data.get("gnomad_genome"):
+            genome = data["gnomad_genome"]
+            af = genome.get("af", {})
+            
+            result["genome"] = {
+                "af": af.get("af", 0),
+                "ac": genome.get("ac", {}).get("ac", 0),
+                "an": genome.get("an", {}).get("an", 0),
+                "homozygotes": genome.get("hom", {}).get("hom", 0),
             }
         
-        return result
-    
-    def _parse_populations(self, populations: list) -> dict[str, float]:
-        """Parse population frequencies into dict."""
-        pop_map = {
-            "afr": "african",
-            "amr": "latino",
-            "asj": "ashkenazi_jewish",
-            "eas": "east_asian",
-            "fin": "finnish",
-            "nfe": "non_finnish_european",
-            "sas": "south_asian",
-            "oth": "other",
-            "mid": "middle_eastern",
-        }
-        
-        result = {}
-        for pop in populations:
-            pop_id = pop.get("id", "").lower()
-            af = pop.get("af")
-            if af is not None:
-                name = pop_map.get(pop_id, pop_id)
-                result[name] = af
+        # Set global AF
+        if result.get("exome", {}).get("af"):
+            result["global_af"] = result["exome"]["af"]
+            result["source_type"] = "exome"
+        elif result.get("genome", {}).get("af"):
+            result["global_af"] = result["genome"]["af"]
+            result["source_type"] = "genome"
+        else:
+            result["global_af"] = 0
+            result["source_type"] = "none"
         
         return result
-    
+
     async def get_gene_constraint(self, gene_symbol: str) -> dict[str, Any] | None:
         """
-        Get gene constraint scores (pLI, LOEUF, etc).
+        Get gene constraint metrics from gnomAD.
         
         Args:
             gene_symbol: Gene symbol (e.g., "BRCA1")
             
         Returns:
-            Dict with constraint metrics
+            Dict with pLI, LOEUF, o/e metrics
         """
+        client = await self._get_client()
+        
         query = """
-        query GeneConstraint($geneSymbol: String!) {
-            gene(gene_symbol: $geneSymbol, reference_genome: GRCh38) {
+        query GeneConstraint($gene_symbol: String!) {
+            gene(gene_symbol: $gene_symbol, reference_genome: GRCh38) {
                 symbol
                 gene_id
                 gnomad_constraint {
-                    pLI
-                    lof_z
+                    exp_lof
+                    exp_mis
+                    exp_syn
+                    obs_lof
+                    obs_mis
+                    obs_syn
                     oe_lof
                     oe_lof_lower
                     oe_lof_upper
                     oe_mis
                     oe_mis_lower
                     oe_mis_upper
-                    loeuf
+                    pLI
+                    lof_z
+                    mis_z
                 }
             }
         }
         """
         
         try:
-            client = await self._get_client()
             response = await client.post(
-                self.GRAPHQL_URL,
-                json={
-                    "query": query,
-                    "variables": {"geneSymbol": gene_symbol}
-                }
+                GNOMAD_API_URL,
+                json={"query": query, "variables": {"gene_symbol": gene_symbol}}
             )
             response.raise_for_status()
             data = response.json()
@@ -261,101 +409,104 @@ class GnomADAPI:
             if not gene_data:
                 return None
             
-            constraint = gene_data.get("gnomad_constraint") or {}
+            constraint = gene_data.get("gnomad_constraint")
+            if not constraint:
+                return None
+            
             return {
                 "gene_symbol": gene_data.get("symbol"),
                 "gene_id": gene_data.get("gene_id"),
                 "pLI": constraint.get("pLI"),
-                "loeuf": constraint.get("loeuf"),
+                "LOEUF": constraint.get("oe_lof_upper"),
                 "oe_lof": constraint.get("oe_lof"),
-                "oe_lof_upper": constraint.get("oe_lof_upper"),
                 "oe_mis": constraint.get("oe_mis"),
-                "is_lof_constrained": (constraint.get("pLI") or 0) > 0.9,
+                "lof_z": constraint.get("lof_z"),
+                "mis_z": constraint.get("mis_z"),
+                "constraint_interpretation": self._interpret_constraint(constraint),
             }
             
         except Exception as e:
-            logger.error(f"Gene constraint query failed: {e}")
+            logger.error(f"Failed to get gene constraint: {e}")
             return None
     
-    def interpret_frequency(
-        self,
-        af: float | None,
-        threshold_rare: float = 0.01,
-        threshold_common: float = 0.05
-    ) -> dict[str, Any]:
+    def _interpret_constraint(self, constraint: dict) -> str:
+        """Interpret gene constraint metrics."""
+        pli = constraint.get("pLI", 0)
+        loeuf = constraint.get("oe_lof_upper", 1)
+        
+        if pli is None:
+            return "unknown"
+        
+        if pli >= 0.9:
+            return "highly_constrained"
+        elif pli >= 0.5:
+            return "moderately_constrained"
+        elif loeuf and loeuf < 0.35:
+            return "loss_of_function_intolerant"
+        else:
+            return "tolerant"
+
+    @staticmethod
+    def interpret_frequency(af: float | None) -> dict[str, Any]:
         """
         Interpret allele frequency for clinical significance.
         
+        Uses ACMG/AMP criteria thresholds.
+        
         Args:
             af: Allele frequency (0-1)
-            threshold_rare: Threshold for rare variants (default 1%)
-            threshold_common: Threshold for common variants (default 5%)
             
         Returns:
-            Dict with frequency interpretation
+            Dict with interpretation and evidence codes
         """
-        if af is None:
+        if af is None or af == 0:
             return {
-                "category": "not_found",
-                "interpretation": "Variant not found in gnomAD - may be novel or very rare",
-                "is_rare": True,
-                "supports_pathogenicity": True,
+                "category": "absent",
+                "interpretation": "Not observed in population databases",
+                "acmg_code": "PM2",
+                "clinical_relevance": "Supports pathogenicity (moderate)",
             }
         
-        if af >= threshold_common:
+        if af > 0.05:  # >5%
             return {
                 "category": "common",
-                "frequency": af,
-                "interpretation": f"Common variant (AF={af:.4f}, >{threshold_common*100}%) - likely benign",
-                "is_rare": False,
-                "supports_pathogenicity": False,
+                "interpretation": "Common variant",
+                "acmg_code": "BA1",
+                "clinical_relevance": "Standalone benign (very strong)",
             }
-        elif af >= threshold_rare:
+        
+        if af > 0.01:  # 1-5%
             return {
                 "category": "low_frequency",
-                "frequency": af,
-                "interpretation": f"Low frequency variant (AF={af:.4f}, {threshold_rare*100}-{threshold_common*100}%)",
-                "is_rare": False,
-                "supports_pathogenicity": False,
+                "interpretation": "Low frequency variant",
+                "acmg_code": "BS1",
+                "clinical_relevance": "Benign (strong)",
             }
-        elif af >= 0.001:
+        
+        if af > 0.001:  # 0.1-1%
             return {
                 "category": "rare",
-                "frequency": af,
-                "interpretation": f"Rare variant (AF={af:.4f}, 0.1-{threshold_rare*100}%)",
-                "is_rare": True,
-                "supports_pathogenicity": True,
+                "interpretation": "Rare variant",
+                "acmg_code": None,
+                "clinical_relevance": "Frequency alone not sufficient for classification",
             }
-        else:
+        
+        if af > 0.0001:  # 0.01-0.1%
             return {
-                "category": "ultra_rare",
-                "frequency": af,
-                "interpretation": f"Ultra-rare variant (AF={af:.6f}, <0.1%) - consistent with pathogenicity",
-                "is_rare": True,
-                "supports_pathogenicity": True,
+                "category": "very_rare",
+                "interpretation": "Very rare variant",
+                "acmg_code": None,
+                "clinical_relevance": "Consistent with pathogenicity for rare diseases",
             }
+        
+        # <0.01%
+        return {
+            "category": "ultra_rare",
+            "interpretation": "Ultra-rare variant",
+            "acmg_code": "PM2_supporting",
+            "clinical_relevance": "Supports pathogenicity (supporting)",
+        }
 
 
 # Singleton instance
 gnomad_api = GnomADAPI()
-
-
-async def get_variant_frequency(
-    chromosome: str,
-    position: int,
-    ref: str,
-    alt: str
-) -> dict[str, Any] | None:
-    """
-    Convenience function to get variant frequency.
-    
-    Args:
-        chromosome: Chromosome
-        position: Position
-        ref: Reference allele
-        alt: Alternative allele
-        
-    Returns:
-        Variant data with frequencies
-    """
-    return await gnomad_api.get_variant(chromosome, position, ref, alt)
