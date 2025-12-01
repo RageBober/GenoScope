@@ -1,285 +1,124 @@
-# 🧬 GenoScope - Quick Start Guide
+# BioForge Quick Start
 
-## 🚀 Быстрый запуск
+## One-Command Launch
 
-GenoScope - это платформа для полного цикла анализа геномных данных, от сырых ридов до аннотированных вариантов.
-
-### 📋 Требования
-
-- Python 3.9+
-- 8GB RAM минимум (16GB рекомендуется)
-- 50GB свободного места на диске
-- Linux/WSL/macOS (Windows через WSL)
-
-### 🎯 Быстрая установка и запуск
-
-#### Вариант 1: Автоматическая установка (рекомендуется)
-
-**Linux/WSL/macOS:**
-```bash
-# Сделать скрипт исполняемым
-chmod +x quick_start.sh
-
-# Запустить полную установку
-./quick_start.sh --setup
-
-# Запустить сервер
-./quick_start.sh --start
+```powershell
+.\start.ps1
 ```
 
-**Windows:**
-```cmd
-# Запустить полную установку
-quick_start.bat
+This single command will:
+1. ✅ Check system requirements (Windows 10+, RAM, disk)
+2. ✅ Verify Python 3.11+, Node.js 18+, uv, Rust
+3. ✅ Setup WSL2 with bioinformatics tools
+4. ✅ Install Python dependencies via uv
+5. ✅ Install frontend npm packages
+6. ✅ Build Rust core (bioforge_core)
+7. ✅ Start Redis
+8. ✅ Start FastAPI backend (port 8000)
+9. ✅ Start React frontend (port 3000)
+10. ✅ Start ARQ worker for pipeline jobs
 
-# Выбрать опцию 1 для установки
-# Затем опцию 2 для запуска сервера
+## Options
+
+```powershell
+# Full setup and start (default)
+.\start.ps1
+
+# Only install dependencies, don't start services
+.\start.ps1 -Install
+
+# Skip dependency checks (fast restart)
+.\start.ps1 -SkipChecks
+
+# Start only backend (API server)
+.\start.ps1 -BackendOnly
+
+# Start only frontend (React)
+.\start.ps1 -FrontendOnly
+
+# Show help
+.\start.ps1 -Help
 ```
 
-**Python (универсальный):**
-```bash
-# Полная установка
-python quick_start.py --setup
+## URLs After Startup
 
-# Запуск сервера
-python quick_start.py --start
+| Service | URL |
+|---------|-----|
+| **Frontend** | http://localhost:3000 |
+| **Backend API** | http://localhost:8000 |
+| **API Documentation** | http://localhost:8000/docs |
+| **Health Check** | http://localhost:8000/health/ready |
+
+## Prerequisites
+
+The script will check for these automatically:
+
+- **Windows 10/11** with WSL2
+- **Python 3.11+** ([download](https://www.python.org/downloads/))
+- **Node.js 18+** ([download](https://nodejs.org/))
+- **WSL2 Ubuntu** (`wsl --install -d Ubuntu`)
+- **Rust** (optional, for 100x faster QC) ([download](https://rustup.rs/))
+
+## Troubleshooting
+
+### "Python not found"
+Install Python from https://www.python.org/downloads/ and add to PATH.
+
+### "Node.js not found"
+Install Node.js from https://nodejs.org/ and restart terminal.
+
+### "WSL2 Ubuntu not found"
+Run in PowerShell as Administrator:
+```powershell
+wsl --install -d Ubuntu
 ```
 
-#### Вариант 2: Docker (самый простой)
-
-```bash
-# Запуск с Docker Compose
-docker-compose up -d
-
-# Остановка
-docker-compose down
+### Port already in use
+The script handles this automatically, but you can manually kill:
+```powershell
+# Find process on port
+Get-NetTCPConnection -LocalPort 8000
+# Kill by PID
+Stop-Process -Id <PID>
 ```
 
-#### Вариант 3: Ручная установка
-
-```bash
-# 1. Создать виртуальное окружение
-python3 -m venv .venv
-
-# 2. Активировать окружение
-source .venv/bin/activate  # Linux/macOS
-# или
-.venv\Scripts\activate.bat  # Windows
-
-# 3. Установить зависимости
-pip install -r requirements.txt
-
-# 4. Создать .env файл
-cp .env.example .env
-
-# 5. Запустить сервер
-uvicorn src.genoscope.api.main:app --reload --host 0.0.0.0 --port 8000
+### Backend won't start
+Check logs:
+```powershell
+Get-Content .\logs\startup.log -Tail 50
 ```
 
-### 🌐 Доступ к системе
+## Manual Start (Alternative)
 
-После запуска GenoScope доступен по адресам:
+If you prefer manual control:
 
-- **API**: http://localhost:8000
-- **Документация**: http://localhost:8000/docs
-- **UI**: http://localhost:8000/ui
-- **Swagger**: http://localhost:8000/docs
-- **ReDoc**: http://localhost:8000/redoc
+```powershell
+# Terminal 1: Backend
+cd C:\Users\Compic\Documents\BioForge_edit_branch
+.\.venv\Scripts\Activate.ps1
+uvicorn bioforge.api.main:app --reload
 
-### 🧪 Тестовый запуск анализа
+# Terminal 2: Worker
+.\.venv\Scripts\Activate.ps1
+python -m bioforge.workers.main
 
-```python
-# demo_pipeline.py
-from pathlib import Path
-from src.genoscope.pipeline import PipelineOrchestrator, PipelineConfig
+# Terminal 3: Frontend
+cd frontend
+npm start
 
-# Настройка pipeline
-config = PipelineConfig(
-    analysis_type="wgs",
-    reference_genome="hg38",
-    alignment_tool="bwa",
-    variant_caller="gatk",
-    threads=8
-)
-
-# Запуск анализа
-orchestrator = PipelineOrchestrator(config)
-result = orchestrator.run_pipeline(
-    fastq_r1=Path("data/test/sample_R1.fastq.gz"),
-    fastq_r2=Path("data/test/sample_R2.fastq.gz"),
-    sample_name="demo_sample"
-)
-
-print(f"Статус: {result.status}")
-print(f"Найдено вариантов: {result.variant_stats.total_variants}")
+# Terminal 4: Redis (in WSL)
+wsl -d Ubuntu -- redis-server
 ```
 
-### 📦 Установка биоинформатических инструментов
+## Project Structure
 
-GenoScope требует следующие инструменты для полноценной работы:
-
-**Через Conda (рекомендуется):**
-```bash
-# Установить Miniconda если нет
-wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
-bash Miniconda3-latest-Linux-x86_64.sh
-
-# Установить инструменты
-conda install -c bioconda bwa samtools bcftools fastqc fastp gatk4 minimap2
-
-# Или через скрипт
-./quick_start.sh --install-tools
 ```
-
-**Через apt (Ubuntu/Debian):**
-```bash
-sudo apt-get update
-sudo apt-get install -y bwa samtools bcftools fastqc
+BioForge_edit_branch/
+├── start.ps1           # ← Run this!
+├── src/bioforge/       # Python backend
+├── frontend/           # React frontend
+├── bioforge_core/      # Rust library
+├── data/               # Samples, references, database
+├── docs/               # Documentation
+└── logs/               # Startup logs
 ```
-
-### 📊 Основные возможности
-
-#### 1. Quality Control
-- FastQC анализ
-- Адаптер тримминг (fastp)
-- Удаление дубликатов
-- HTML отчеты
-
-#### 2. Alignment
-- BWA для Illumina
-- Minimap2 для long-reads
-- STAR для RNA-seq
-- Автоматическое индексирование
-
-#### 3. Variant Calling
-- GATK HaplotypeCaller
-- bcftools
-- FreeBayes
-- Фильтрация вариантов
-
-#### 4. Annotation
-- VEP/SnpEff
-- ClinVar интеграция
-- gnomAD частоты
-- Приоритизация вариантов
-
-### 🔧 Конфигурация
-
-Основные настройки в файле `.env`:
-
-```env
-# Окружение
-GENOSCOPE_ENV=development
-
-# API
-API_PORT=8000
-
-# База данных
-DATABASE_URL=sqlite:///./genoscope.db
-
-# Redis (для кэша и очередей)
-REDIS_URL=redis://localhost:6379/0
-
-# Анализ
-DEFAULT_THREADS=8
-DEFAULT_MEMORY_GB=16
-REFERENCE_GENOME=hg38
-
-# Безопасность (измените в production!)
-SECRET_KEY=your-secret-key-change-this
-JWT_SECRET_KEY=your-jwt-secret
-```
-
-### 📝 API Endpoints
-
-#### Загрузка данных
-```bash
-# Загрузить FASTQ файл
-curl -X POST "http://localhost:8000/datasets/upload" \
-  -H "accept: application/json" \
-  -H "Content-Type: multipart/form-data" \
-  -F "file=@sample.fastq.gz"
-```
-
-#### Запуск анализа
-```bash
-# Запустить полный pipeline
-curl -X POST "http://localhost:8000/pipeline/run" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "sample_name": "test_sample",
-    "fastq_r1": "sample_R1.fastq.gz",
-    "fastq_r2": "sample_R2.fastq.gz",
-    "analysis_type": "wgs"
-  }'
-```
-
-#### Получение результатов
-```bash
-# Получить статус pipeline
-curl "http://localhost:8000/pipeline/status/{pipeline_id}"
-
-# Скачать VCF файл
-curl "http://localhost:8000/results/{pipeline_id}/vcf"
-```
-
-### 🐛 Решение проблем
-
-#### Ошибка: "Python not found"
-```bash
-# Установить Python 3.9+
-sudo apt-get install python3.9 python3.9-venv python3-pip
-```
-
-#### Ошибка: "Port 8000 already in use"
-```bash
-# Найти процесс
-sudo lsof -i :8000
-
-# Остановить процесс
-kill -9 <PID>
-
-# Или использовать другой порт
-uvicorn src.genoscope.api.main:app --port 8001
-```
-
-#### Ошибка: "Module not found"
-```bash
-# Переустановить зависимости
-pip install -r requirements.txt
-
-# Или установить конкретный модуль
-pip install fastapi uvicorn pandas biopython
-```
-
-#### Ошибка: "BWA/GATK not found"
-```bash
-# Установить через conda
-conda install -c bioconda bwa gatk4
-
-# Или скачать вручную
-wget https://github.com/lh3/bwa/releases/download/v0.7.17/bwa-0.7.17.tar.bz2
-tar -xjf bwa-0.7.17.tar.bz2
-cd bwa-0.7.17 && make
-sudo cp bwa /usr/local/bin/
-```
-
-### 📚 Документация
-
-- **API Docs**: http://localhost:8000/docs
-- **ReDoc**: http://localhost:8000/redoc
-- **GitHub**: [GenoScope Repository](https://github.com/yourusername/genoscope)
-
-### 🤝 Поддержка
-
-- **Email**: support@genoscope.io
-- **Telegram**: @genoscope_support
-- **Issues**: [GitHub Issues](https://github.com/yourusername/genoscope/issues)
-
-### 📄 Лицензия
-
-MIT License - см. файл LICENSE
-
----
-
-**GenoScope v1.0** - Современная платформа для геномного анализа 🧬
