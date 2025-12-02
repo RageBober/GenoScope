@@ -237,28 +237,33 @@ function Install-DevelopmentTools {
 function Install-WSLTools {
     Write-Header "Phase 3: WSL & Bioinformatics Tools"
     
-    # Check WSL - note: wsl --list outputs UTF-16 with spaces between chars
-    $wslTest = wsl -d Ubuntu -- echo "OK" 2>&1
-    if ($wslTest -match "OK") {
-        Write-Step "WSL2 Ubuntu" "OK"
-    } else {
-        Write-Step "WSL2 Ubuntu not found or not running" "FAIL"
-        Write-Host "  Install with: wsl --install -d Ubuntu" -ForegroundColor Yellow
+    # Temporarily allow errors for WSL checks
+    $ErrorActionPreference = "Continue"
+    
+    # Check WSL
+    try {
+        $wslTest = wsl -d Ubuntu -- echo "OK" 2>&1 | Out-String
+        if ($wslTest -match "OK") {
+            Write-Step "WSL2 Ubuntu" "OK"
+        } else {
+            Write-Step "WSL2 Ubuntu not found or not running" "FAIL"
+            Write-Host "  Install with: wsl --install -d Ubuntu" -ForegroundColor Yellow
+            $ErrorActionPreference = "Stop"
+            return $false
+        }
+    } catch {
+        Write-Step "WSL2 check failed: $_" "FAIL"
+        $ErrorActionPreference = "Stop"
         return $false
     }
     
     # Check if Miniforge installed in WSL
-    $condaCheck = wsl -d Ubuntu -- bash -c "test -f ~/miniforge3/bin/conda && echo 'exists'" 2>&1
+    $condaCheck = wsl -d Ubuntu -- bash -c "test -f ~/miniforge3/bin/conda && echo exists" 2>&1 | Out-String
     if ($condaCheck -match "exists") {
         Write-Step "Miniforge (in WSL)" "OK"
     } else {
         Write-Step "Installing Miniforge in WSL..." "INFO"
-        $installCmd = @"
-curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh && 
-bash Miniforge3-Linux-x86_64.sh -b -p `$HOME/miniforge3 && 
-rm Miniforge3-Linux-x86_64.sh
-"@
-        wsl -d Ubuntu -- bash -c $installCmd
+        wsl -d Ubuntu -- bash -c "curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh && bash Miniforge3-Linux-x86_64.sh -b -p ~/miniforge3 && rm Miniforge3-Linux-x86_64.sh" 2>&1 | Out-Null
         Write-Step "Miniforge installed" "OK"
     }
     
@@ -267,7 +272,7 @@ rm Miniforge3-Linux-x86_64.sh
     $missingTools = @()
     
     foreach ($tool in $tools) {
-        $toolCheck = wsl -d Ubuntu -- bash -c "source ~/miniforge3/bin/activate && which $tool 2>/dev/null" 2>&1
+        $toolCheck = wsl -d Ubuntu -- bash -c "source ~/miniforge3/bin/activate && which $tool 2>/dev/null" 2>&1 | Out-String
         if ($toolCheck -match "/") {
             Write-Step "$tool" "OK"
         } else {
@@ -277,11 +282,12 @@ rm Miniforge3-Linux-x86_64.sh
     
     if ($missingTools.Count -gt 0) {
         Write-Step "Installing missing tools: $($missingTools -join ', ')..." "INFO"
-        $installCmd = "source ~/miniforge3/bin/activate && conda install -y -c bioconda -c conda-forge $($missingTools -join ' ')"
-        wsl -d Ubuntu -- bash -c $installCmd 2>&1 | Out-Null
+        $toolList = $missingTools -join " "
+        wsl -d Ubuntu -- bash -c "source ~/miniforge3/bin/activate && conda install -y -c bioconda -c conda-forge $toolList" 2>&1 | Out-Null
         Write-Step "Bioinformatics tools installed" "OK"
     }
     
+    $ErrorActionPreference = "Stop"
     return $true
 }
 
@@ -375,7 +381,8 @@ function Start-Services {
     } else {
         # Try to start Redis via WSL
         Write-Step "Starting Redis via WSL..." "INFO"
-        $redisCheck = wsl -d Ubuntu -- bash -c "which redis-server 2>/dev/null" 2>&1
+        $ErrorActionPreference = "Continue"
+        $redisCheck = wsl -d Ubuntu -- bash -c "which redis-server 2>/dev/null" 2>&1 | Out-String
         if ($redisCheck -match "redis-server") {
             Start-Process wsl -ArgumentList "-d", "Ubuntu", "--", "redis-server", "--daemonize", "yes" -WindowStyle Hidden
             Start-Sleep -Seconds 2
@@ -391,19 +398,42 @@ function Start-Services {
             Start-Sleep -Seconds 2
             Write-Step "Redis installed and started" "OK"
         }
+        $ErrorActionPreference = "Stop"
     }
     
-    # --- Database (SQLite for dev, PostgreSQL for prod) ---
-    $dbPath = Join-Path $ProjectRoot "data" "bioforge.db"
-    $dataDir = Join-Path $ProjectRoot "data"
+    # --- Database: PostgreSQL ---
+    # Check if PostgreSQL is running
+    $pgPort = 5432
+    if (Test-PortInUse -Port $pgPort) {
+        Write-Step "PostgreSQL running on port $pgPort" "OK"
+    } else {
+        # Try to start via WSL
+        $ErrorActionPreference = "Continue"
+        $pgCheck = wsl -d Ubuntu -- bash -c "which psql 2>/dev/null" 2>&1 | Out-String
+        if ($pgCheck -match "psql") {
+            Write-Step "Starting PostgreSQL via WSL..." "INFO"
+            wsl -d Ubuntu -- bash -c "sudo service postgresql start" 2>&1 | Out-Null
+            Start-Sleep -Seconds 2
+            if (Test-PortInUse -Port $pgPort) {
+                Write-Step "PostgreSQL started" "OK"
+            } else {
+                Write-Step "PostgreSQL not running - install or start manually" "WARN"
+                Write-Host "  WSL: sudo apt install postgresql && sudo service postgresql start" -ForegroundColor Yellow
+                Write-Host "  Or use Docker: docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=bioforge postgres" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Step "PostgreSQL not installed" "WARN"
+            Write-Host "  Install in WSL: sudo apt install postgresql" -ForegroundColor Yellow
+            Write-Host "  Or use Docker: docker-compose up -d postgres" -ForegroundColor Yellow
+        }
+        $ErrorActionPreference = "Stop"
+    }
+    
+    # Ensure data directories exist
+    $dataDir = Join-Path -Path $ProjectRoot -ChildPath "data"
     if (-not (Test-Path $dataDir)) {
         New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
-    }
-    
-    if (Test-Path $dbPath) {
-        Write-Step "SQLite database exists" "OK"
-    } else {
-        Write-Step "Database will be created on first run" "INFO"
+        Write-Step "Created data directory" "INFO"
     }
     
     return $true
