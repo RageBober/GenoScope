@@ -31,7 +31,7 @@ $Config = @{
     NodeMinVersion = "18.0"
     RequiredWSLDistro = "Ubuntu"
     BackendPort = 8000
-    FrontendPort = 3000
+    FrontendPort = 3001  # Changed from 3000 (often used by Grafana, etc.)
     RedisPort = 6379
 }
 
@@ -497,6 +497,7 @@ function Start-Frontend {
     
     $startScript = @"
 cd "$frontendPath"
+`$env:PORT = "$($Config.FrontendPort)"
 `$env:REACT_APP_API_URL = "http://localhost:$($Config.BackendPort)/api/v1"
 npm start
 "@

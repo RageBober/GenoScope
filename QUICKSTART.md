@@ -44,7 +44,7 @@ This single command will:
 
 | Service | URL |
 |---------|-----|
-| **Frontend** | http://localhost:3000 |
+| **Frontend** | http://localhost:3001 |
 | **Backend API** | http://localhost:8000 |
 | **API Documentation** | http://localhost:8000/docs |
 | **Health Check** | http://localhost:8000/health/ready |
@@ -104,6 +104,7 @@ python -m bioforge.workers.main
 
 # Terminal 3: Frontend
 cd frontend
+$env:PORT = "3001"
 npm start
 
 # Terminal 4: Redis (in WSL)
