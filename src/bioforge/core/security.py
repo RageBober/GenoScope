@@ -3,7 +3,7 @@
 import os
 import re
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from bioforge.core.exceptions import (
     FileTooLargeError,
     InvalidFileTypeError,
 )
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Password Hashing
@@ -39,13 +40,14 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 # JWT Tokens
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 def create_access_token(
     data: dict[str, Any],
     expires_delta: timedelta | None = None,
 ) -> str:
     """Create a JWT access token."""
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (
+    expire = datetime.now(UTC) + (
         expires_delta or timedelta(minutes=settings.security.access_token_expire_minutes)
     )
     to_encode.update({"exp": expire, "type": "access"})
@@ -59,9 +61,7 @@ def create_access_token(
 def create_refresh_token(data: dict[str, Any]) -> str:
     """Create a JWT refresh token."""
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + timedelta(
-        days=settings.security.refresh_token_expire_days
-    )
+    expire = datetime.now(UTC) + timedelta(days=settings.security.refresh_token_expire_days)
     to_encode.update({"exp": expire, "type": "refresh"})
     return jwt.encode(
         to_encode,
@@ -80,7 +80,7 @@ def decode_token(token: str) -> dict[str, Any]:
         )
         return payload
     except JWTError as e:
-        raise AuthenticationError(f"Invalid token: {e}")
+        raise AuthenticationError(f"Invalid token: {e}") from e
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -107,7 +107,7 @@ def validate_file(
 ) -> None:
     """
     Validate a saved file.
-    
+
     Raises:
         FileNotFoundError: File doesn't exist
         FileTooLargeError: File exceeds size limit
@@ -115,15 +115,15 @@ def validate_file(
     """
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
-    
+
     stat = path.stat()
-    
+
     if stat.st_size == 0:
         raise ValueError("Empty file")
-    
+
     if max_size and stat.st_size > max_size:
         raise FileTooLargeError(stat.st_size, max_size)
-    
+
     if allowed_extensions:
         # Handle double extensions like .fastq.gz
         ext = "".join(path.suffixes).lower()
@@ -141,7 +141,7 @@ def validate_saved_file(
 ) -> tuple[bool, str]:
     """
     Legacy validation function.
-    
+
     Returns (success, message) tuple for backward compatibility.
     """
     try:
@@ -165,16 +165,16 @@ async def async_save_upload(
 ) -> int:
     """
     Save uploaded file asynchronously with size limit.
-    
+
     Returns:
         Number of bytes written
-        
+
     Raises:
         FileTooLargeError: If file exceeds max_size
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     bytes_written = 0
-    
+
     async with aiofiles.open(dest, "wb") as out:
         while True:
             chunk = await file.read(chunk_size)
@@ -186,5 +186,5 @@ async def async_save_upload(
                 dest.unlink(missing_ok=True)
                 raise FileTooLargeError(bytes_written, max_size)
             await out.write(chunk)
-    
+
     return bytes_written

@@ -2,22 +2,70 @@
 
 Real genomics pipeline tasks that run in the background worker process.
 Uses subprocess to call external bioinformatics tools (BWA, GATK, samtools).
+Supports Docker-based tools via TOOLS_CONTAINER environment variable.
+Supports WSL-based tools on Windows via USE_WSL_TOOLS environment variable.
 """
 
 import asyncio
+import json
 import logging
+import os
+import platform
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import aiofiles
 
 from bioforge.config import settings
 from bioforge.core.exceptions import PipelineError
 from bioforge.db import get_session_context
 from bioforge.models import Job, JobStatus, Sample
 
+
 logger = logging.getLogger("bioforge.workers")
+
+# Docker container name for bioinformatics tools (if running in Docker)
+TOOLS_CONTAINER = os.environ.get("TOOLS_CONTAINER")
+
+# Use WSL tools on Windows (auto-detect or set USE_WSL_TOOLS=1)
+USE_WSL_TOOLS = os.environ.get("USE_WSL_TOOLS", "auto")
+_wsl_available: bool | None = None
+
+
+def _check_wsl_available() -> bool:
+    """Check if WSL is available and has biotools."""
+    global _wsl_available
+    if _wsl_available is not None:
+        return _wsl_available
+
+    if platform.system() != "Windows":
+        _wsl_available = False
+        return False
+
+    try:
+        from bioforge.pipeline.wsl_tools import check_wsl_tool, is_wsl_available
+
+        _wsl_available = is_wsl_available() and check_wsl_tool("samtools")
+        if _wsl_available:
+            logger.info("WSL bioinformatics tools detected and will be used")
+    except Exception:
+        _wsl_available = False
+
+    return _wsl_available
+
+
+def should_use_wsl() -> bool:
+    """Determine if we should use WSL for bioinformatics tools."""
+    if TOOLS_CONTAINER:
+        return False  # Docker takes priority
+    if USE_WSL_TOOLS == "1" or USE_WSL_TOOLS.lower() == "true":
+        return True
+    if USE_WSL_TOOLS == "auto":
+        return _check_wsl_available()
+    return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -26,7 +74,20 @@ logger = logging.getLogger("bioforge.workers")
 
 
 def check_tool(tool: str) -> bool:
-    """Check if a bioinformatics tool is available."""
+    """Check if a bioinformatics tool is available (locally, Docker, or WSL)."""
+    if TOOLS_CONTAINER:
+        # Check if tool exists in Docker container
+        result = subprocess.run(
+            ["docker", "exec", TOOLS_CONTAINER, "which", tool],
+            capture_output=True,
+        )
+        return result.returncode == 0
+
+    if should_use_wsl():
+        from bioforge.pipeline.wsl_tools import check_wsl_tool
+
+        return check_wsl_tool(tool)
+
     return shutil.which(tool) is not None
 
 
@@ -35,12 +96,31 @@ async def run_command(
     cwd: Path | None = None,
     timeout: int = 3600,
 ) -> tuple[int, str, str]:
-    """Run a shell command asynchronously."""
+    """Run a shell command asynchronously (supports Docker and WSL)."""
+    tool = cmd[0]
+    args = cmd[1:]
+
+    # Use WSL if available on Windows
+    if should_use_wsl():
+        from bioforge.pipeline.wsl_tools import run_wsl_command
+
+        logger.info(f"Running via WSL: {tool} {' '.join(str(a) for a in args[:5])}...")
+        return await run_wsl_command(tool, args, cwd=cwd, timeout=timeout)
+
+    # If running in Docker mode, wrap command with docker exec
+    if TOOLS_CONTAINER:
+        docker_cmd = ["docker", "exec"]
+        if cwd:
+            docker_cmd.extend(["-w", str(cwd)])
+        docker_cmd.append(TOOLS_CONTAINER)
+        docker_cmd.extend(cmd)
+        cmd = docker_cmd
+
     logger.info(f"Running: {' '.join(cmd)}")
 
     process = await asyncio.create_subprocess_exec(
         *cmd,
-        cwd=cwd,
+        cwd=None if TOOLS_CONTAINER else cwd,  # cwd handled by docker -w
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -55,9 +135,9 @@ async def run_command(
             stdout.decode() if stdout else "",
             stderr.decode() if stderr else "",
         )
-    except asyncio.TimeoutError:
+    except TimeoutError as err:
         process.kill()
-        raise PipelineError(f"Command timed out after {timeout}s: {' '.join(cmd)}")
+        raise PipelineError(f"Command timed out after {timeout}s: {' '.join(cmd)}") from err
 
 
 async def update_job_progress(
@@ -102,9 +182,7 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
         from sqlalchemy import select
 
         # Get job and sample
-        result = await session.execute(
-            select(Job, Sample).join(Sample).where(Job.id == job_id)
-        )
+        result = await session.execute(select(Job, Sample).join(Sample).where(Job.id == job_id))
         row = result.first()
         if not row:
             logger.error(f"Job {job_id} not found")
@@ -114,18 +192,16 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
 
         # Update status to running
         job.status = JobStatus.RUNNING.value
-        job.started_at = datetime.now(timezone.utc)
+        job.started_at = datetime.now(UTC)
         await update_job_progress(session, job, "Initializing", 0)
 
         try:
             # Setup paths
             output_dir = (
-                settings.storage.results_dir
-                / str(sample.project_id)
-                / str(sample.id)
-                / str(job.id)
+                settings.storage.results_dir / str(sample.project_id) / str(sample.id) / str(job.id)
             )
-            output_dir.mkdir(parents=True, exist_ok=True)
+            # Use asyncio.to_thread to avoid blocking (ASYNC230)
+            await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
 
             # Get input files from sample
             fastq_r1 = Path(sample.fastq_r1) if sample.fastq_r1 else None
@@ -194,8 +270,9 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
             if returncode != 0:
                 raise PipelineError(f"BWA alignment failed: {stderr}")
 
-            # Write SAM output
-            sam_file.write_text(stdout)
+            # Write SAM output (ASYNC230)
+            async with aiofiles.open(sam_file, "w") as f:
+                await f.write(stdout)
             await update_job_progress(session, job, "Alignment complete", 50)
 
             # ─────────────────────────────────────────────────────────────────
@@ -219,8 +296,8 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
             if returncode != 0:
                 raise PipelineError(f"Samtools sort failed: {stderr}")
 
-            # Remove SAM file
-            sam_file.unlink(missing_ok=True)
+            # Remove SAM file (ASYNC230)
+            await asyncio.to_thread(sam_file.unlink, missing_ok=True)
 
             # ─────────────────────────────────────────────────────────────────
             # Step 4: Mark duplicates (using samtools)
@@ -256,7 +333,7 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
                             str(fixmate_bam),
                         ]
                     )
-                    fixmate_bam.unlink(missing_ok=True)
+                    await asyncio.to_thread(fixmate_bam.unlink, missing_ok=True)  # ASYNC230
 
                     # Mark duplicates
                     returncode, _, stderr = await run_command(
@@ -268,16 +345,16 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
                         ],
                         timeout=1800,
                     )
-                    sorted_fixmate.unlink(missing_ok=True)
+                    await asyncio.to_thread(sorted_fixmate.unlink, missing_ok=True)  # ASYNC230
 
                 if returncode != 0:
                     # Fallback: just use sorted BAM
                     logger.warning(f"markdup failed, using sorted BAM: {stderr}")
-                    shutil.copy(sorted_bam, dedup_bam)
+                    await asyncio.to_thread(shutil.copy, sorted_bam, dedup_bam)  # ASYNC230
             else:
-                shutil.copy(sorted_bam, dedup_bam)
+                await asyncio.to_thread(shutil.copy, sorted_bam, dedup_bam)  # ASYNC230
 
-            sorted_bam.unlink(missing_ok=True)
+            await asyncio.to_thread(sorted_bam.unlink, missing_ok=True)  # ASYNC230
 
             # ─────────────────────────────────────────────────────────────────
             # Step 5: Index BAM
@@ -297,9 +374,7 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
             await update_job_progress(session, job, "Calculating statistics", 95)
 
             stats = {}
-            returncode, stdout, _ = await run_command(
-                ["samtools", "flagstat", str(dedup_bam)]
-            )
+            returncode, stdout, _ = await run_command(["samtools", "flagstat", str(dedup_bam)])
             if returncode == 0:
                 stats["flagstat"] = stdout
 
@@ -310,7 +385,7 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
             job.status = JobStatus.COMPLETED.value
             job.progress = 100
             job.current_step = "Completed"
-            job.completed_at = datetime.now(timezone.utc)
+            job.completed_at = datetime.now(UTC)
             job.result_path = str(output_dir)
             job.result_data = {"bam": str(dedup_bam), "stats": stats}
             await session.commit()
@@ -322,7 +397,7 @@ async def run_alignment(ctx: dict, job_id: int) -> dict[str, Any]:
             logger.exception(f"Alignment job {job_id} failed: {e}")
             job.status = JobStatus.FAILED.value
             job.error_message = str(e)
-            job.completed_at = datetime.now(timezone.utc)
+            job.completed_at = datetime.now(UTC)
             await session.commit()
             return {"status": "failed", "error": str(e)}
 
@@ -349,9 +424,7 @@ async def run_variant_calling(ctx: dict, job_id: int) -> dict[str, Any]:
     async with get_session_context() as session:
         from sqlalchemy import select
 
-        result = await session.execute(
-            select(Job, Sample).join(Sample).where(Job.id == job_id)
-        )
+        result = await session.execute(select(Job, Sample).join(Sample).where(Job.id == job_id))
         row = result.first()
         if not row:
             return {"status": "error", "message": "Job not found"}
@@ -359,18 +432,16 @@ async def run_variant_calling(ctx: dict, job_id: int) -> dict[str, Any]:
         job, sample = row[0], row[1]
 
         job.status = JobStatus.RUNNING.value
-        job.started_at = datetime.now(timezone.utc)
+        job.started_at = datetime.now(UTC)
         await update_job_progress(session, job, "Initializing", 0)
 
         try:
             # Setup paths
             output_dir = (
-                settings.storage.results_dir
-                / str(sample.project_id)
-                / str(sample.id)
-                / str(job.id)
+                settings.storage.results_dir / str(sample.project_id) / str(sample.id) / str(job.id)
             )
-            output_dir.mkdir(parents=True, exist_ok=True)
+            # Use asyncio.to_thread to avoid blocking (ASYNC230)
+            await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
 
             # Get BAM file
             bam_path = Path(sample.bam_path) if sample.bam_path else None
@@ -523,8 +594,8 @@ async def run_variant_calling(ctx: dict, job_id: int) -> dict[str, Any]:
             elif check_tool("bcftools"):
                 await run_command(["bcftools", "index", str(filtered_vcf)])
 
-            # Clean up
-            raw_vcf.unlink(missing_ok=True)
+            # Clean up (ASYNC230)
+            await asyncio.to_thread(raw_vcf.unlink, missing_ok=True)
 
             # ─────────────────────────────────────────────────────────────────
             # Calculate stats
@@ -533,9 +604,7 @@ async def run_variant_calling(ctx: dict, job_id: int) -> dict[str, Any]:
 
             stats = {}
             if check_tool("bcftools"):
-                returncode, stdout, _ = await run_command(
-                    ["bcftools", "stats", str(filtered_vcf)]
-                )
+                returncode, stdout, _ = await run_command(["bcftools", "stats", str(filtered_vcf)])
                 if returncode == 0:
                     # Parse key stats
                     for line in stdout.split("\n"):
@@ -553,7 +622,7 @@ async def run_variant_calling(ctx: dict, job_id: int) -> dict[str, Any]:
             job.status = JobStatus.COMPLETED.value
             job.progress = 100
             job.current_step = "Completed"
-            job.completed_at = datetime.now(timezone.utc)
+            job.completed_at = datetime.now(UTC)
             job.result_path = str(output_dir)
             job.result_data = {"vcf": str(filtered_vcf), "stats": stats}
             await session.commit()
@@ -569,7 +638,7 @@ async def run_variant_calling(ctx: dict, job_id: int) -> dict[str, Any]:
             logger.exception(f"Variant calling job {job_id} failed")
             job.status = JobStatus.FAILED.value
             job.error_message = str(e)
-            job.completed_at = datetime.now(timezone.utc)
+            job.completed_at = datetime.now(UTC)
             await session.commit()
             return {"status": "failed", "error": str(e)}
 
@@ -592,9 +661,7 @@ async def run_qc(ctx: dict, job_id: int) -> dict[str, Any]:
     async with get_session_context() as session:
         from sqlalchemy import select
 
-        result = await session.execute(
-            select(Job, Sample).join(Sample).where(Job.id == job_id)
-        )
+        result = await session.execute(select(Job, Sample).join(Sample).where(Job.id == job_id))
         row = result.first()
         if not row:
             return {"status": "error", "message": "Job not found"}
@@ -602,17 +669,15 @@ async def run_qc(ctx: dict, job_id: int) -> dict[str, Any]:
         job, sample = row[0], row[1]
 
         job.status = JobStatus.RUNNING.value
-        job.started_at = datetime.now(timezone.utc)
+        job.started_at = datetime.now(UTC)
         await update_job_progress(session, job, "Initializing", 0)
 
         try:
             output_dir = (
-                settings.storage.results_dir
-                / str(sample.project_id)
-                / str(sample.id)
-                / str(job.id)
+                settings.storage.results_dir / str(sample.project_id) / str(sample.id) / str(job.id)
             )
-            output_dir.mkdir(parents=True, exist_ok=True)
+            # Use asyncio.to_thread to avoid blocking (ASYNC230)
+            await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
 
             fastq_r1 = Path(sample.fastq_r1) if sample.fastq_r1 else None
             fastq_r2 = Path(sample.fastq_r2) if sample.fastq_r2 else None
@@ -649,9 +714,7 @@ async def run_qc(ctx: dict, job_id: int) -> dict[str, Any]:
                 }
 
                 if fastq_r2 and fastq_r2.exists():
-                    await update_job_progress(
-                        session, job, "Calculating R2 stats", 50
-                    )
+                    await update_job_progress(session, job, "Calculating R2 stats", 50)
                     fq_stats_r2 = bioforge_core.calculate_stats(str(fastq_r2))
                     stats["r2"] = {
                         "total_reads": fq_stats_r2.total_reads,
@@ -689,12 +752,10 @@ async def run_qc(ctx: dict, job_id: int) -> dict[str, Any]:
                 # Don't actually trim, just QC
                 fastp_cmd.append("--disable_adapter_trimming")
 
-                returncode, _, stderr = await run_command(fastp_cmd, timeout=1800)
+                returncode, _, _stderr = await run_command(fastp_cmd, timeout=1800)
                 if returncode == 0 and json_report.exists():
-                    import json
-
-                    with open(json_report) as f:
-                        fastp_data = json.load(f)
+                    async with aiofiles.open(json_report) as f:
+                        fastp_data = json.loads(await f.read())
                         stats["fastp"] = fastp_data.get("summary", {})
 
             await update_job_progress(session, job, "Finalizing", 95)
@@ -703,7 +764,7 @@ async def run_qc(ctx: dict, job_id: int) -> dict[str, Any]:
             job.status = JobStatus.COMPLETED.value
             job.progress = 100
             job.current_step = "Completed"
-            job.completed_at = datetime.now(timezone.utc)
+            job.completed_at = datetime.now(UTC)
             job.result_path = str(output_dir)
             job.result_data = {"qc_stats": stats}
             await session.commit()
@@ -715,7 +776,7 @@ async def run_qc(ctx: dict, job_id: int) -> dict[str, Any]:
             logger.exception(f"QC job {job_id} failed")
             job.status = JobStatus.FAILED.value
             job.error_message = str(e)
-            job.completed_at = datetime.now(timezone.utc)
+            job.completed_at = datetime.now(UTC)
             await session.commit()
             return {"status": "failed", "error": str(e)}
 
@@ -759,6 +820,25 @@ async def run_full_pipeline(ctx: dict, job_id: int) -> dict[str, Any]:
     return {"status": "completed", "results": results}
 
 
+def _cleanup_old_files_sync(temp_dir: Path, cutoff: float) -> tuple[int, int]:
+    """Synchronous helper for cleanup_old_files (ASYNC230)."""
+    deleted_count = 0
+    deleted_size = 0
+
+    if temp_dir.exists():
+        for path in temp_dir.rglob("*"):
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                size = path.stat().st_size
+                try:
+                    path.unlink()
+                    deleted_count += 1
+                    deleted_size += size
+                except Exception as e:
+                    logger.warning(f"Failed to delete {path}: {e}")
+
+    return deleted_count, deleted_size
+
+
 async def cleanup_old_files(ctx: dict, days_old: int = 30) -> dict[str, Any]:
     """
     Cleanup old temporary files.
@@ -774,22 +854,11 @@ async def cleanup_old_files(ctx: dict, days_old: int = 30) -> dict[str, Any]:
 
     import time
 
-    deleted_count = 0
-    deleted_size = 0
     cutoff = time.time() - (days_old * 24 * 60 * 60)
 
-    # Clean temp directory
+    # Run file operations in thread to avoid blocking (ASYNC230)
     temp_dir = settings.storage.temp_dir
-    if temp_dir.exists():
-        for path in temp_dir.rglob("*"):
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                size = path.stat().st_size
-                try:
-                    path.unlink()
-                    deleted_count += 1
-                    deleted_size += size
-                except Exception as e:
-                    logger.warning(f"Failed to delete {path}: {e}")
+    deleted_count, deleted_size = await asyncio.to_thread(_cleanup_old_files_sync, temp_dir, cutoff)
 
     logger.info(f"Cleanup complete: {deleted_count} files, {deleted_size / 1024 / 1024:.1f} MB")
 

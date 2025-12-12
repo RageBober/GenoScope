@@ -1,12 +1,14 @@
 """Jobs routes."""
 
 import logging
+
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from bioforge.api.deps import SessionDep, CurrentActiveUser, ArqPoolDep
-from bioforge.models import Job, Sample, Project, JobStatus, JobType
+from bioforge.api.deps import ArqPoolDep, CurrentActiveUser, SessionDep
+from bioforge.models import Job, JobStatus, JobType, Project, Sample
+
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 logger = logging.getLogger("bioforge.api.jobs")
@@ -15,6 +17,7 @@ logger = logging.getLogger("bioforge.api.jobs")
 # ─────────────────────────────────────────────────────────────────────────────
 # Schemas
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 class JobCreate(BaseModel):
     sample_id: int
@@ -48,6 +51,7 @@ TASK_FUNCTIONS = {
 # Routes
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 @router.get("", response_model=list[JobResponse])
 async def list_jobs(
     session: SessionDep,
@@ -56,18 +60,13 @@ async def list_jobs(
     status_filter: str | None = None,
 ):
     """List jobs for current user's samples."""
-    query = (
-        select(Job)
-        .join(Sample)
-        .join(Project)
-        .where(Project.owner_id == user.id)
-    )
-    
+    query = select(Job).join(Sample).join(Project).where(Project.owner_id == user.id)
+
     if sample_id:
         query = query.where(Job.sample_id == sample_id)
     if status_filter:
         query = query.where(Job.status == status_filter)
-    
+
     query = query.order_by(Job.created_at.desc())
     result = await session.execute(query)
     return result.scalars().all()
@@ -83,14 +82,12 @@ async def create_job(
     """Create and enqueue a new pipeline job."""
     # Verify sample ownership
     result = await session.execute(
-        select(Sample)
-        .join(Project)
-        .where(Sample.id == data.sample_id, Project.owner_id == user.id)
+        select(Sample).join(Project).where(Sample.id == data.sample_id, Project.owner_id == user.id)
     )
     sample = result.scalar_one_or_none()
     if not sample:
         raise HTTPException(status_code=404, detail="Sample not found")
-    
+
     # Validate job type
     valid_types = [t.value for t in JobType]
     if data.job_type not in valid_types:
@@ -98,7 +95,7 @@ async def create_job(
             status_code=400,
             detail=f"Invalid job type. Must be one of: {valid_types}",
         )
-    
+
     # Create job
     job = Job(
         sample_id=data.sample_id,
@@ -109,7 +106,7 @@ async def create_job(
     session.add(job)
     await session.commit()
     await session.refresh(job)
-    
+
     # Enqueue task to ARQ
     task_func = TASK_FUNCTIONS.get(data.job_type)
     if task_func:
@@ -123,7 +120,7 @@ async def create_job(
         except Exception as e:
             logger.error(f"Failed to enqueue job {job.id}: {e}")
             # Job stays in PENDING state, can be retried
-    
+
     return job
 
 
@@ -135,10 +132,7 @@ async def get_job(
 ):
     """Get job by ID."""
     result = await session.execute(
-        select(Job)
-        .join(Sample)
-        .join(Project)
-        .where(Job.id == job_id, Project.owner_id == user.id)
+        select(Job).join(Sample).join(Project).where(Job.id == job_id, Project.owner_id == user.id)
     )
     job = result.scalar_one_or_none()
     if not job:
@@ -155,21 +149,18 @@ async def retry_job(
 ):
     """Retry a failed job."""
     result = await session.execute(
-        select(Job)
-        .join(Sample)
-        .join(Project)
-        .where(Job.id == job_id, Project.owner_id == user.id)
+        select(Job).join(Sample).join(Project).where(Job.id == job_id, Project.owner_id == user.id)
     )
     job = result.scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    
+
     if job.status not in [JobStatus.FAILED.value, JobStatus.CANCELLED.value]:
         raise HTTPException(
             status_code=400,
             detail=f"Cannot retry job with status: {job.status}",
         )
-    
+
     # Reset job
     job.status = JobStatus.PENDING.value
     job.progress = 0
@@ -178,7 +169,7 @@ async def retry_job(
     job.started_at = None
     job.completed_at = None
     await session.commit()
-    
+
     # Re-enqueue
     task_func = TASK_FUNCTIONS.get(job.job_type)
     if task_func:
@@ -189,7 +180,7 @@ async def retry_job(
             await session.commit()
         except Exception as e:
             logger.error(f"Failed to re-enqueue job {job.id}: {e}")
-    
+
     await session.refresh(job)
     return job
 
@@ -203,28 +194,25 @@ async def cancel_job(
 ):
     """Cancel a running or pending job."""
     result = await session.execute(
-        select(Job)
-        .join(Sample)
-        .join(Project)
-        .where(Job.id == job_id, Project.owner_id == user.id)
+        select(Job).join(Sample).join(Project).where(Job.id == job_id, Project.owner_id == user.id)
     )
     job = result.scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    
+
     if job.status not in [JobStatus.PENDING.value, JobStatus.QUEUED.value, JobStatus.RUNNING.value]:
         raise HTTPException(
             status_code=400,
             detail=f"Cannot cancel job with status: {job.status}",
         )
-    
+
     # Try to abort ARQ task
     if job.task_id:
         try:
             await arq_pool.abort_job(job.task_id)
         except Exception as e:
             logger.warning(f"Could not abort ARQ task {job.task_id}: {e}")
-    
+
     job.status = JobStatus.CANCELLED.value
     await session.commit()
     await session.refresh(job)

@@ -14,7 +14,6 @@ import {
   CircularProgress,
 } from '@mui/material';
 import { Eye, EyeOff, Mail, Lock, Dna } from 'lucide-react';
-import axios from 'axios';
 
 interface LoginProps {
   onLogin: (token: string, userData: any) => void;
@@ -33,27 +32,14 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
     setLoading(true);
 
     try {
-      // Mock login - replace with actual API call
-      // const response = await axios.post('http://localhost:8000/api/auth/login', {
-      //   email,
-      //   password,
-      // });
-      
-      // Simulated successful login
-      setTimeout(() => {
-        const mockToken = 'mock_jwt_token_' + Date.now();
-        const mockUser = {
-          id: 1,
-          name: 'John Doe',
-          email: email,
-          role: 'researcher',
-        };
-        
-        onLogin(mockToken, mockUser);
-        setLoading(false);
-      }, 1000);
+      // Real API login
+      const { authAPI } = await import('../services/api');
+      const response = await authAPI.login(email, password);
+      const userData = await authAPI.getCurrentUser();
+      onLogin(response.access_token, userData);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Invalid credentials');
+      setError(err.message || 'Invalid credentials');
+    } finally {
       setLoading(false);
     }
   };

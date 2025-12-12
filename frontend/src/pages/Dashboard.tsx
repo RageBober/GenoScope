@@ -37,68 +37,52 @@ import {
   Dna,
 } from 'lucide-react';
 import { UserContext } from '../App';
+import { jobsAPI, projectsAPI, samplesAPI } from '../services/api';
 
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useContext(UserContext);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({
-    totalAnalyses: 156,
-    activeJobs: 3,
-    completedToday: 12,
-    storageUsed: 75,
+    totalAnalyses: 0,
+    activeJobs: 0,
+    completedToday: 0,
+    storageUsed: 0,
   });
 
-  const [recentAnalyses, setRecentAnalyses] = useState([
-    {
-      id: 1,
-      name: 'RNA-Seq Analysis - Sample_001',
-      status: 'completed',
-      progress: 100,
-      time: '2 hours ago',
-      type: 'RNA-Seq',
-    },
-    {
-      id: 2,
-      name: 'Variant Calling - Patient_XY123',
-      status: 'running',
-      progress: 65,
-      time: 'Started 30 min ago',
-      type: 'WGS',
-    },
-    {
-      id: 3,
-      name: 'ChIP-Seq Peak Detection',
-      status: 'queued',
-      progress: 0,
-      time: 'Queued',
-      type: 'ChIP-Seq',
-    },
-  ]);
+  const [recentAnalyses, setRecentAnalyses] = useState<Array<{
+    id: number;
+    name: string;
+    status: string;
+    progress: number;
+    time: string;
+    type: string;
+  }>>([]);
 
-  const [recentProjects, setRecentProjects] = useState([
-    {
-      id: 1,
-      name: 'Cancer Genomics Study',
-      samples: 45,
-      lastModified: '1 day ago',
-      status: 'active',
-    },
-    {
-      id: 2,
-      name: 'COVID-19 Variant Analysis',
-      samples: 128,
-      lastModified: '3 days ago',
-      status: 'active',
-    },
-    {
-      id: 3,
-      name: 'Microbiome Diversity Project',
-      samples: 67,
-      lastModified: '1 week ago',
-      status: 'completed',
-    },
-  ]);
+  const [recentProjects, setRecentProjects] = useState<Array<{
+    id: number;
+    name: string;
+    samples: number;
+    lastModified: string;
+    status: string;
+  }>>([]);
+
+  // Helper function to format relative time
+  const formatRelativeTime = (dateStr: string) => {
+    if (!dateStr) return 'Unknown';
+    const date = new Date(dateStr);
+    const now = new Date();
+    const diffMs = now.getTime() - date.getTime();
+    const diffMins = Math.floor(diffMs / 60000);
+    const diffHours = Math.floor(diffMins / 60);
+    const diffDays = Math.floor(diffHours / 24);
+
+    if (diffMins < 1) return 'Just now';
+    if (diffMins < 60) return `${diffMins} min ago`;
+    if (diffHours < 24) return `${diffHours} hours ago`;
+    if (diffDays === 1) return '1 day ago';
+    return `${diffDays} days ago`;
+  };
 
   useEffect(() => {
     // Fetch dashboard data
@@ -107,10 +91,57 @@ const Dashboard: React.FC = () => {
 
   const fetchDashboardData = async () => {
     setLoading(true);
-    // Simulate API call
-    setTimeout(() => {
+    try {
+      // Fetch real data from API
+      const [jobs, projects] = await Promise.all([
+        jobsAPI.getJobs().catch(() => []),
+        projectsAPI.getProjects().catch(() => []),
+      ]);
+
+      const allJobs = jobs || [];
+      const today = new Date().toDateString();
+
+      // Calculate stats from real data
+      setStats({
+        totalAnalyses: allJobs.length,
+        activeJobs: allJobs.filter((j: any) =>
+          j.status === 'running' || j.status === 'queued'
+        ).length,
+        completedToday: allJobs.filter((j: any) =>
+          j.status === 'completed' &&
+          j.completed_at &&
+          new Date(j.completed_at).toDateString() === today
+        ).length,
+        storageUsed: 0, // TODO: get from storage API
+      });
+
+      // Map jobs to analyses format for UI
+      setRecentAnalyses(allJobs.slice(0, 5).map((job: any) => ({
+        id: job.id,
+        name: `${job.job_type.replace('_', ' ')} - Sample ${job.sample_id}`,
+        status: job.status,
+        progress: job.progress || 0,
+        time: job.status === 'running'
+          ? `Started ${formatRelativeTime(job.started_at || job.created_at)}`
+          : job.status === 'queued'
+            ? 'Queued'
+            : formatRelativeTime(job.completed_at || job.created_at),
+        type: job.job_type,
+      })));
+
+      // Map projects
+      setRecentProjects((projects || []).slice(0, 3).map((p: any) => ({
+        id: p.id,
+        name: p.name,
+        samples: 0, // TODO: count samples per project
+        lastModified: formatRelativeTime(p.updated_at || p.created_at),
+        status: 'active',
+      })));
+    } catch (error) {
+      console.error('Failed to fetch dashboard data:', error);
+    } finally {
       setLoading(false);
-    }, 1000);
+    }
   };
 
   const getStatusColor = (status: string): "success" | "primary" | "warning" | "error" | "default" | "secondary" | "info" => {

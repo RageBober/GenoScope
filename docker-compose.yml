@@ -1,0 +1,157 @@
+# BioForge Production Docker Compose
+# Complete stack: API + Worker + Database + Redis + Tools
+
+services:
+  # ─────────────────────────────────────────────────────────────────────────
+  # PostgreSQL Database
+  # ─────────────────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: bioforge-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bioforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bioforge_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-bioforge}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bioforge}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Redis (Job Queue + Cache)
+  # ─────────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: bioforge-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Bioinformatics Tools Container
+  # ─────────────────────────────────────────────────────────────────────────
+  tools:
+    build:
+      context: ./docker/tools
+      dockerfile: Dockerfile
+    container_name: bioforge-tools
+    volumes:
+      - ./data/uploads:/data/uploads
+      - ./data/results:/data/results
+      - ./data/references:/data/references
+      - ./data/temp:/data/temp
+    # Keep container running for exec commands
+    command: ["tail", "-f", "/dev/null"]
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # BioForge API Server
+  # ─────────────────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: docker/api/Dockerfile
+    container_name: bioforge-api
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-bioforge}:${POSTGRES_PASSWORD:-bioforge_secret}@db:5432/${POSTGRES_DB:-bioforge}
+      - REDIS_URL=redis://redis:6379/0
+      - JWT_SECRET=${JWT_SECRET:-change-me-in-production}
+      - ENVIRONMENT=production
+      - UPLOAD_DIR=/data/uploads
+      - RESULTS_DIR=/data/results
+      - REFERENCES_DIR=/data/references
+      - TOOLS_CONTAINER=bioforge-tools
+    volumes:
+      - ./data/uploads:/data/uploads
+      - ./data/results:/data/results
+      - ./data/references:/data/references
+      - /var/run/docker.sock:/var/run/docker.sock  # For calling tools container
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      tools:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # BioForge Worker (Pipeline Executor)
+  # ─────────────────────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker/Dockerfile
+    container_name: bioforge-worker
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-bioforge}:${POSTGRES_PASSWORD:-bioforge_secret}@db:5432/${POSTGRES_DB:-bioforge}
+      - REDIS_URL=redis://redis:6379/0
+      - UPLOAD_DIR=/data/uploads
+      - RESULTS_DIR=/data/results
+      - REFERENCES_DIR=/data/references
+      - TOOLS_CONTAINER=bioforge-tools
+      - PIPELINE_THREADS=4
+    volumes:
+      - ./data/uploads:/data/uploads
+      - ./data/results:/data/results
+      - ./data/references:/data/references
+      - ./data/temp:/data/temp
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      tools:
+        condition: service_started
+    # Scale workers as needed
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Frontend (React)
+  # ─────────────────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: bioforge-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  default:
+    name: bioforge-network

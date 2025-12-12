@@ -199,6 +199,46 @@ export const analysisAPI = {
 };
 
 /**
+ * Jobs API - Maps to backend /jobs/* endpoints
+ * This is the actual backend API for job management
+ */
+export const jobsAPI = {
+  async getJobs(params?: { status?: string; sample_id?: number }) {
+    const queryParams = params
+      ? '?' + new URLSearchParams(
+          Object.entries(params)
+            .filter(([_, v]) => v !== undefined)
+            .map(([k, v]) => [k === 'status' ? 'status_filter' : k, String(v)])
+        ).toString()
+      : '';
+    return apiRequest(`/jobs${queryParams}`);
+  },
+
+  async getJob(id: string | number) {
+    return apiRequest(`/jobs/${id}`);
+  },
+
+  async createJob(data: {
+    sample_id: number;
+    job_type: string;
+    parameters?: Record<string, unknown>;
+  }) {
+    return apiRequest('/jobs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async retryJob(id: string | number) {
+    return apiRequest(`/jobs/${id}/retry`, { method: 'POST' });
+  },
+
+  async cancelJob(id: string | number) {
+    return apiRequest(`/jobs/${id}/cancel`, { method: 'POST' });
+  },
+};
+
+/**
  * Results API
  */
 export const resultsAPI = {
@@ -409,8 +449,8 @@ export const projectsAPI = {
 
   async createProject(data: {
     name: string;
-    description: string;
-    collaborators?: string[];
+    description?: string;
+    reference_genome?: string;
   }) {
     return apiRequest('/projects', {
       method: 'POST',
@@ -457,8 +497,11 @@ export const samplesAPI = {
 
   async createSample(data: {
     name: string;
-    type: string;
-    metadata: any;
+    project_id: number;
+    description?: string;
+    sample_type?: string;
+    organism?: string;
+    tissue?: string;
   }) {
     return apiRequest('/samples', {
       method: 'POST',
@@ -635,6 +678,7 @@ export const graphqlQuery = async (query: string, variables?: any) => {
 export default {
   auth: authAPI,
   analysis: analysisAPI,
+  jobs: jobsAPI,
   results: resultsAPI,
   pipeline: pipelineAPI,
   files: filesAPI,

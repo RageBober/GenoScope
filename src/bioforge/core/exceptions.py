@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+
 logger = logging.getLogger("bioforge")
 
 
@@ -16,9 +17,10 @@ logger = logging.getLogger("bioforge")
 # Custom Exceptions
 # ─────────────────────────────────────────────────────────────────────────────
 
-class BioForgeException(Exception):
+
+class BioForgeError(Exception):
     """Base exception for BioForge."""
-    
+
     def __init__(
         self,
         message: str,
@@ -33,9 +35,13 @@ class BioForgeException(Exception):
         super().__init__(message)
 
 
-class NotFoundError(BioForgeException):
+# Backward compatibility alias
+BioForgeException = BioForgeError
+
+
+class NotFoundError(BioForgeError):
     """Resource not found."""
-    
+
     def __init__(self, resource: str, identifier: Any):
         super().__init__(
             message=f"{resource} not found: {identifier}",
@@ -45,9 +51,9 @@ class NotFoundError(BioForgeException):
         )
 
 
-class ValidationError(BioForgeException):
+class ValidationError(BioForgeError):
     """Validation error."""
-    
+
     def __init__(self, message: str, field: str | None = None):
         super().__init__(
             message=message,
@@ -57,9 +63,9 @@ class ValidationError(BioForgeException):
         )
 
 
-class AuthenticationError(BioForgeException):
+class AuthenticationError(BioForgeError):
     """Authentication failed."""
-    
+
     def __init__(self, message: str = "Authentication required"):
         super().__init__(
             message=message,
@@ -70,7 +76,7 @@ class AuthenticationError(BioForgeException):
 
 class AuthorizationError(BioForgeException):
     """Authorization failed."""
-    
+
     def __init__(self, message: str = "Permission denied"):
         super().__init__(
             message=message,
@@ -81,7 +87,7 @@ class AuthorizationError(BioForgeException):
 
 class PipelineError(BioForgeException):
     """Pipeline execution error."""
-    
+
     def __init__(self, message: str, step: str | None = None):
         super().__init__(
             message=message,
@@ -93,7 +99,7 @@ class PipelineError(BioForgeException):
 
 class StorageError(BioForgeException):
     """Storage operation error."""
-    
+
     def __init__(self, message: str, path: str | None = None):
         super().__init__(
             message=message,
@@ -105,7 +111,7 @@ class StorageError(BioForgeException):
 
 class FileTooLargeError(BioForgeException):
     """File exceeds size limit."""
-    
+
     def __init__(self, size: int, max_size: int):
         super().__init__(
             message=f"File too large: {size} bytes (max: {max_size})",
@@ -117,7 +123,7 @@ class FileTooLargeError(BioForgeException):
 
 class InvalidFileTypeError(BioForgeException):
     """Invalid file type."""
-    
+
     def __init__(self, extension: str, allowed: list[str]):
         super().__init__(
             message=f"Invalid file type: {extension}",
@@ -131,9 +137,10 @@ class InvalidFileTypeError(BioForgeException):
 # Exception Handlers
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 def install_exception_handlers(app: FastAPI, include_trace: bool = False) -> None:
     """Install exception handlers on FastAPI app."""
-    
+
     @app.exception_handler(BioForgeException)
     async def bioforge_exception_handler(request: Request, exc: BioForgeException):
         return JSONResponse(
@@ -144,7 +151,7 @@ def install_exception_handlers(app: FastAPI, include_trace: bool = False) -> Non
                 "details": exc.details,
             },
         )
-    
+
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         return JSONResponse(
@@ -154,7 +161,7 @@ def install_exception_handlers(app: FastAPI, include_trace: bool = False) -> Non
                 "message": str(exc.detail),
             },
         )
-    
+
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):
         logger.warning("Validation error: %s", exc)
@@ -166,7 +173,7 @@ def install_exception_handlers(app: FastAPI, include_trace: bool = False) -> Non
                 "details": exc.errors(),
             },
         )
-    
+
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         logger.exception("Unhandled error: %s", exc)

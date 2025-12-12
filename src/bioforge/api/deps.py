@@ -4,13 +4,12 @@ from typing import Annotated
 
 from arq import ArqRedis, create_pool
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bioforge.config import Settings, get_settings
 from bioforge.core.security import decode_token
-from bioforge.core.exceptions import AuthenticationError
 from bioforge.db import get_session
 from bioforge.models import User
 
@@ -33,11 +32,12 @@ _arq_pool: ArqRedis | None = None
 async def get_arq_pool() -> ArqRedis:
     """Get ARQ Redis pool for enqueuing tasks."""
     global _arq_pool
-    
+
     if _arq_pool is None:
         from bioforge.workers import get_redis_settings
+
         _arq_pool = await create_pool(get_redis_settings())
-    
+
     return _arq_pool
 
 
@@ -66,16 +66,14 @@ async def get_current_user_optional(
     """Get current user if authenticated, None otherwise."""
     if not credentials:
         return None
-    
+
     try:
         payload = decode_token(credentials.credentials)
         user_id = payload.get("sub")
         if not user_id:
             return None
-        
-        result = await session.execute(
-            select(User).where(User.id == int(user_id))
-        )
+
+        result = await session.execute(select(User).where(User.id == int(user_id)))
         return result.scalar_one_or_none()
     except Exception:
         return None

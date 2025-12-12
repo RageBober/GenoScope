@@ -4,8 +4,9 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from bioforge.api.deps import SessionDep, CurrentActiveUser
+from bioforge.api.deps import CurrentActiveUser, SessionDep
 from bioforge.models import Project
+
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -13,6 +14,7 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 # ─────────────────────────────────────────────────────────────────────────────
 # Schemas
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 class ProjectCreate(BaseModel):
     name: str
@@ -40,12 +42,11 @@ class ProjectResponse(BaseModel):
 # Routes
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 @router.get("", response_model=list[ProjectResponse])
 async def list_projects(session: SessionDep, user: CurrentActiveUser):
     """List all projects for current user."""
-    result = await session.execute(
-        select(Project).where(Project.owner_id == user.id)
-    )
+    result = await session.execute(select(Project).where(Project.owner_id == user.id))
     return result.scalars().all()
 
 
@@ -104,11 +105,11 @@ async def update_project(
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    
+
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(project, field, value)
-    
+
     await session.commit()
     await session.refresh(project)
     return project
@@ -130,6 +131,6 @@ async def delete_project(
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    
+
     await session.delete(project)
     await session.commit()

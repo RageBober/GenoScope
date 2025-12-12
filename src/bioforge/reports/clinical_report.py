@@ -3,25 +3,26 @@ Clinical Report Generator for Genomics Analysis
 Generates professional PDF/HTML reports for clinical and research use
 """
 
-import os
-from pathlib import Path
-from typing import Dict, List, Optional, Any
-from datetime import datetime
-import json
-from jinja2 import Environment, FileSystemLoader
 import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from jinja2 import Environment, FileSystemLoader
+
 
 logger = logging.getLogger(__name__)
+
 
 class ClinicalReportGenerator:
     """
     Generates clinical-grade genomics reports
     """
-    
-    def __init__(self, template_dir: Optional[str] = None):
+
+    def __init__(self, template_dir: str | None = None):
         """
         Initialize report generator
-        
+
         Args:
             template_dir: Directory containing report templates
         """
@@ -29,26 +30,23 @@ class ClinicalReportGenerator:
             self.template_dir = Path(template_dir)
         else:
             self.template_dir = Path(__file__).parent / "templates"
-        
+
         # Create template directories if they don't exist
         self.template_dir.mkdir(parents=True, exist_ok=True)
         (self.template_dir / "clinical").mkdir(exist_ok=True)
         (self.template_dir / "research").mkdir(exist_ok=True)
         (self.template_dir / "patient").mkdir(exist_ok=True)
-        
+
         # Initialize Jinja2
-        self.env = Environment(
-            loader=FileSystemLoader(str(self.template_dir)),
-            autoescape=True
-        )
-    
-    def generate_clinical_report(self, data: Dict[str, Any]) -> str:
+        self.env = Environment(loader=FileSystemLoader(str(self.template_dir)), autoescape=True)
+
+    def generate_clinical_report(self, data: dict[str, Any]) -> str:
         """
         Generate a clinical genomics report
-        
+
         Args:
             data: Report data including patient info, variants, etc.
-            
+
         Returns:
             HTML report as string
         """
@@ -132,37 +130,38 @@ class ClinicalReportGenerator:
     </div>
 </body>
 </html>"""
-        
+
         # Create template from string
         from jinja2 import Template
+
         template = Template(template_html)
-        
+
         # Prepare data with defaults
         report_data = {
-            'report_date': datetime.now().strftime('%Y-%m-%d'),
-            'report_id': data.get('report_id', 'GS-' + datetime.now().strftime('%Y%m%d%H%M%S')),
-            'patient_name': data.get('patient', {}).get('name', 'Anonymous'),
-            'patient_id': data.get('patient', {}).get('id', 'N/A'),
-            'patient_dob': data.get('patient', {}).get('dob', 'N/A'),
-            'sample_type': data.get('sample_type', 'Blood'),
-            'total_variants': data.get('total_variants', 0),
-            'pathogenic_count': data.get('pathogenic_count', 0),
-            'likely_pathogenic_count': data.get('likely_pathogenic_count', 0),
-            'vus_count': data.get('vus_count', 0),
-            'pathogenic_variants': data.get('pathogenic_variants', []),
-            'recommendations': data.get('recommendations', 'Genetic counseling recommended.'),
-            'lab_certification': 'CLIA: 12D3456789 | CAP: 1234567'
+            "report_date": datetime.now().strftime("%Y-%m-%d"),
+            "report_id": data.get("report_id", "GS-" + datetime.now().strftime("%Y%m%d%H%M%S")),
+            "patient_name": data.get("patient", {}).get("name", "Anonymous"),
+            "patient_id": data.get("patient", {}).get("id", "N/A"),
+            "patient_dob": data.get("patient", {}).get("dob", "N/A"),
+            "sample_type": data.get("sample_type", "Blood"),
+            "total_variants": data.get("total_variants", 0),
+            "pathogenic_count": data.get("pathogenic_count", 0),
+            "likely_pathogenic_count": data.get("likely_pathogenic_count", 0),
+            "vus_count": data.get("vus_count", 0),
+            "pathogenic_variants": data.get("pathogenic_variants", []),
+            "recommendations": data.get("recommendations", "Genetic counseling recommended."),
+            "lab_certification": "CLIA: 12D3456789 | CAP: 1234567",
         }
-        
+
         return template.render(**report_data)
-    
-    def generate_research_report(self, data: Dict[str, Any]) -> str:
+
+    def generate_research_report(self, data: dict[str, Any]) -> str:
         """
         Generate a research genomics report with detailed statistics
-        
+
         Args:
             data: Research data including variants, statistics, etc.
-            
+
         Returns:
             HTML report as string
         """
@@ -262,40 +261,43 @@ class ClinicalReportGenerator:
     </div>
 </body>
 </html>"""
-        
+
         from jinja2 import Template
+
         template = Template(template_html)
-        
+
         # Prepare research data
         report_data = {
-            'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-            'analysis_id': data.get('analysis_id', 'RES-' + datetime.now().strftime('%Y%m%d%H%M%S')),
-            'total_variants': data.get('total_variants', 0),
-            'snp_count': data.get('snp_count', 0),
-            'indel_count': data.get('indel_count', 0),
-            'mean_quality': data.get('mean_quality', 0),
-            'chromosome_distribution': data.get('chromosome_distribution', []),
-            'missense_count': data.get('missense_count', 0),
-            'nonsense_count': data.get('nonsense_count', 0),
-            'frameshift_count': data.get('frameshift_count', 0),
-            'splice_count': data.get('splice_count', 0),
-            'rare_variants': data.get('rare_variants', 0),
-            'low_freq_variants': data.get('low_freq_variants', 0),
-            'common_variants': data.get('common_variants', 0),
-            'input_file': data.get('input_file', 'N/A'),
-            'output_files': data.get('output_files', 'N/A'),
-            'log_file': data.get('log_file', 'N/A')
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "analysis_id": data.get(
+                "analysis_id", "RES-" + datetime.now().strftime("%Y%m%d%H%M%S")
+            ),
+            "total_variants": data.get("total_variants", 0),
+            "snp_count": data.get("snp_count", 0),
+            "indel_count": data.get("indel_count", 0),
+            "mean_quality": data.get("mean_quality", 0),
+            "chromosome_distribution": data.get("chromosome_distribution", []),
+            "missense_count": data.get("missense_count", 0),
+            "nonsense_count": data.get("nonsense_count", 0),
+            "frameshift_count": data.get("frameshift_count", 0),
+            "splice_count": data.get("splice_count", 0),
+            "rare_variants": data.get("rare_variants", 0),
+            "low_freq_variants": data.get("low_freq_variants", 0),
+            "common_variants": data.get("common_variants", 0),
+            "input_file": data.get("input_file", "N/A"),
+            "output_files": data.get("output_files", "N/A"),
+            "log_file": data.get("log_file", "N/A"),
         }
-        
+
         return template.render(**report_data)
-    
-    def generate_patient_report(self, data: Dict[str, Any]) -> str:
+
+    def generate_patient_report(self, data: dict[str, Any]) -> str:
         """
         Generate a patient-friendly genomics report
-        
+
         Args:
             data: Simplified patient data
-            
+
         Returns:
             HTML report as string
         """
@@ -332,7 +334,7 @@ class ClinicalReportGenerator:
     <div class="result-box">
         <h2>Summary of Your Results</h2>
         <p>{{ summary }}</p>
-        
+
         {% if key_findings %}
         <h3>Key Findings:</h3>
         <ul>
@@ -362,13 +364,13 @@ class ClinicalReportGenerator:
         <dl>
             <dt>Gene</dt>
             <dd>A segment of DNA that contains instructions for making proteins in your body.</dd>
-            
+
             <dt>Variant</dt>
             <dd>A change in the DNA sequence compared to what is typically expected.</dd>
-            
+
             <dt>Pathogenic</dt>
             <dd>A variant that is known to cause or increase risk for a genetic condition.</dd>
-            
+
             <dt>Benign</dt>
             <dd>A variant that is not expected to cause health problems.</dd>
         </dl>
@@ -381,61 +383,68 @@ class ClinicalReportGenerator:
     </div>
 </body>
 </html>"""
-        
+
         from jinja2 import Template
+
         template = Template(template_html)
-        
+
         # Prepare patient-friendly data
         report_data = {
-            'patient_name': data.get('patient_name', 'Patient'),
-            'test_date': data.get('test_date', datetime.now().strftime('%B %d, %Y')),
-            'summary': data.get('summary', 'Your genetic test has been completed.'),
-            'key_findings': data.get('key_findings', []),
-            'interpretation': data.get('interpretation', 'Please discuss these results with your healthcare provider.'),
-            'next_steps': data.get('next_steps', [
-                'Schedule a follow-up appointment with your doctor',
-                'Consider genetic counseling if recommended',
-                'Share these results with family members if advised'
-            ])
+            "patient_name": data.get("patient_name", "Patient"),
+            "test_date": data.get("test_date", datetime.now().strftime("%B %d, %Y")),
+            "summary": data.get("summary", "Your genetic test has been completed."),
+            "key_findings": data.get("key_findings", []),
+            "interpretation": data.get(
+                "interpretation", "Please discuss these results with your healthcare provider."
+            ),
+            "next_steps": data.get(
+                "next_steps",
+                [
+                    "Schedule a follow-up appointment with your doctor",
+                    "Consider genetic counseling if recommended",
+                    "Share these results with family members if advised",
+                ],
+            ),
         }
-        
+
         return template.render(**report_data)
-    
-    def save_report(self, html_content: str, output_path: str, format: str = 'html') -> str:
+
+    def save_report(self, html_content: str, output_path: str, format: str = "html") -> str:
         """
         Save report to file
-        
+
         Args:
             html_content: HTML report content
             output_path: Output file path
             format: Output format (html or pdf)
-            
+
         Returns:
             Path to saved report
         """
         output_file = Path(output_path)
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        
-        if format == 'html':
+
+        if format == "html":
             output_file.write_text(html_content)
             logger.info(f"Report saved to {output_file}")
             return str(output_file)
-        
-        elif format == 'pdf':
+
+        elif format == "pdf":
             # For PDF generation, we'd use weasyprint or similar
             # For now, just save as HTML with .pdf extension
             try:
                 from weasyprint import HTML
+
                 HTML(string=html_content).write_pdf(output_file)
                 logger.info(f"PDF report saved to {output_file}")
             except ImportError:
                 # Fallback to HTML if weasyprint not installed
-                html_file = output_file.with_suffix('.html')
+                html_file = output_file.with_suffix(".html")
                 html_file.write_text(html_content)
                 logger.warning("PDF generation not available, saved as HTML")
                 return str(html_file)
-            
+
             return str(output_file)
-        
+
         else:
             raise ValueError(f"Unsupported format: {format}")

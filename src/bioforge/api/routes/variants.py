@@ -1,14 +1,14 @@
 """Variants routes."""
 
 import logging
-from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
-from sqlalchemy import select, func, and_
+from pydantic import BaseModel
+from sqlalchemy import func, select
 
-from bioforge.api.deps import SessionDep, CurrentActiveUser
-from bioforge.models import Variant, Sample, Project
+from bioforge.api.deps import CurrentActiveUser, SessionDep
+from bioforge.models import Project, Sample, Variant
+
 
 router = APIRouter(prefix="/variants", tags=["variants"])
 logger = logging.getLogger("bioforge.api.variants")
@@ -17,6 +17,7 @@ logger = logging.getLogger("bioforge.api.variants")
 # ─────────────────────────────────────────────────────────────────────────────
 # Schemas
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 class VariantResponse(BaseModel):
     id: int
@@ -44,6 +45,7 @@ class VariantResponse(BaseModel):
 
 class VariantDetail(VariantResponse):
     """Full variant details."""
+
     gene_id: str | None
     transcript_id: str | None
     gnomad_af_popmax: float | None
@@ -58,6 +60,7 @@ class VariantDetail(VariantResponse):
 
 class VariantStats(BaseModel):
     """Variant statistics for a sample."""
+
     total: int
     snv: int
     indel: int
@@ -68,6 +71,7 @@ class VariantStats(BaseModel):
 
 class VariantFilter(BaseModel):
     """Filter parameters for variant queries."""
+
     chromosome: str | None = None
     gene: str | None = None
     impact: list[str] | None = None
@@ -80,6 +84,7 @@ class VariantFilter(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────────
 # Routes
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 @router.get("/sample/{sample_id}", response_model=list[VariantResponse])
 async def list_variants(
@@ -99,47 +104,41 @@ async def list_variants(
     """List variants for a sample with filtering."""
     # Verify sample ownership
     result = await session.execute(
-        select(Sample)
-        .join(Project)
-        .where(Sample.id == sample_id, Project.owner_id == user.id)
+        select(Sample).join(Project).where(Sample.id == sample_id, Project.owner_id == user.id)
     )
     sample = result.scalar_one_or_none()
     if not sample:
         raise HTTPException(status_code=404, detail="Sample not found")
-    
+
     # Build query
     query = select(Variant).where(Variant.sample_id == sample_id)
-    
+
     if chromosome:
         query = query.where(Variant.chromosome == chromosome)
-    
+
     if gene:
         query = query.where(Variant.gene_symbol.ilike(f"%{gene}%"))
-    
+
     if impact:
         impacts = [i.strip().upper() for i in impact.split(",")]
         query = query.where(Variant.impact.in_(impacts))
-    
+
     if min_quality is not None:
         query = query.where(Variant.quality >= min_quality)
-    
+
     if max_gnomad_af is not None:
-        query = query.where(
-            (Variant.gnomad_af == None) | (Variant.gnomad_af <= max_gnomad_af)
-        )
-    
+        query = query.where((Variant.gnomad_af is None) | (Variant.gnomad_af <= max_gnomad_af))
+
     if clinvar_only:
-        query = query.where(Variant.clinvar_id != None)
-    
+        query = query.where(Variant.clinvar_id is not None)
+
     if pathogenic_only:
-        query = query.where(
-            Variant.clinvar_significance.ilike("%pathogenic%")
-        )
-    
+        query = query.where(Variant.clinvar_significance.ilike("%pathogenic%"))
+
     # Order and paginate
     query = query.order_by(Variant.chromosome, Variant.position)
     query = query.offset(offset).limit(limit)
-    
+
     result = await session.execute(query)
     return result.scalars().all()
 
@@ -153,57 +152,42 @@ async def get_variant_stats(
     """Get variant statistics for a sample."""
     # Verify sample ownership
     result = await session.execute(
-        select(Sample)
-        .join(Project)
-        .where(Sample.id == sample_id, Project.owner_id == user.id)
+        select(Sample).join(Project).where(Sample.id == sample_id, Project.owner_id == user.id)
     )
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Sample not found")
-    
+
     # Count total
-    total = await session.scalar(
-        select(func.count()).where(Variant.sample_id == sample_id)
-    )
-    
+    total = await session.scalar(select(func.count()).where(Variant.sample_id == sample_id))
+
     # Count by type
     snv = await session.scalar(
-        select(func.count()).where(
-            Variant.sample_id == sample_id,
-            Variant.variant_type == "SNV"
-        )
+        select(func.count()).where(Variant.sample_id == sample_id, Variant.variant_type == "SNV")
     )
-    
+
     indel = await session.scalar(
-        select(func.count()).where(
-            Variant.sample_id == sample_id,
-            Variant.variant_type == "INDEL"
-        )
+        select(func.count()).where(Variant.sample_id == sample_id, Variant.variant_type == "INDEL")
     )
-    
+
     # High impact
     high_impact = await session.scalar(
-        select(func.count()).where(
-            Variant.sample_id == sample_id,
-            Variant.impact == "HIGH"
-        )
+        select(func.count()).where(Variant.sample_id == sample_id, Variant.impact == "HIGH")
     )
-    
+
     # Pathogenic
     pathogenic = await session.scalar(
         select(func.count()).where(
-            Variant.sample_id == sample_id,
-            Variant.clinvar_significance.ilike("%pathogenic%")
+            Variant.sample_id == sample_id, Variant.clinvar_significance.ilike("%pathogenic%")
         )
     )
-    
+
     # Rare (AF < 1%)
     rare = await session.scalar(
         select(func.count()).where(
-            Variant.sample_id == sample_id,
-            (Variant.gnomad_af == None) | (Variant.gnomad_af < 0.01)
+            Variant.sample_id == sample_id, (Variant.gnomad_af is None) | (Variant.gnomad_af < 0.01)
         )
     )
-    
+
     return VariantStats(
         total=total or 0,
         snv=snv or 0,
@@ -243,16 +227,11 @@ async def search_variants(
 ):
     """Search variants across user's samples."""
     # Base query with ownership filter
-    stmt = (
-        select(Variant)
-        .join(Sample)
-        .join(Project)
-        .where(Project.owner_id == user.id)
-    )
-    
+    stmt = select(Variant).join(Sample).join(Project).where(Project.owner_id == user.id)
+
     if project_id:
         stmt = stmt.where(Project.id == project_id)
-    
+
     # Search logic
     if query.startswith("rs"):
         # rsID search
@@ -264,18 +243,15 @@ async def search_variants(
             chrom = parts[0].replace("chr", "")
             try:
                 pos = int(parts[1])
-                stmt = stmt.where(
-                    Variant.chromosome == chrom,
-                    Variant.position == pos
-                )
+                stmt = stmt.where(Variant.chromosome == chrom, Variant.position == pos)
             except ValueError:
                 pass
     else:
         # Gene search
         stmt = stmt.where(Variant.gene_symbol.ilike(f"%{query}%"))
-    
+
     stmt = stmt.limit(limit)
-    
+
     result = await session.execute(stmt)
     return result.scalars().all()
 
@@ -291,37 +267,23 @@ async def top_genes_by_variants(
 ):
     """Get top genes by variant count."""
     stmt = (
-        select(
-            Variant.gene_symbol,
-            func.count(Variant.id).label("variant_count")
-        )
+        select(Variant.gene_symbol, func.count(Variant.id).label("variant_count"))
         .join(Sample)
         .join(Project)
-        .where(
-            Project.owner_id == user.id,
-            Variant.gene_symbol != None
-        )
+        .where(Project.owner_id == user.id, Variant.gene_symbol is not None)
     )
-    
+
     if sample_id:
         stmt = stmt.where(Variant.sample_id == sample_id)
-    
+
     if project_id:
         stmt = stmt.where(Project.id == project_id)
-    
+
     if impact:
         impacts = [i.strip().upper() for i in impact.split(",")]
         stmt = stmt.where(Variant.impact.in_(impacts))
-    
-    stmt = (
-        stmt
-        .group_by(Variant.gene_symbol)
-        .order_by(func.count(Variant.id).desc())
-        .limit(limit)
-    )
-    
+
+    stmt = stmt.group_by(Variant.gene_symbol).order_by(func.count(Variant.id).desc()).limit(limit)
+
     result = await session.execute(stmt)
-    return [
-        {"gene": row[0], "count": row[1]}
-        for row in result.all()
-    ]
+    return [{"gene": row[0], "count": row[1]} for row in result.all()]

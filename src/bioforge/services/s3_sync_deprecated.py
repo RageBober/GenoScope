@@ -10,12 +10,13 @@ from minio.error import S3Error
 
 from bioforge.config import settings
 
+
 logger = logging.getLogger("bioforge.storage.s3")
 
 
 class S3StorageService:
     """Service for S3/MinIO object storage operations."""
-    
+
     def __init__(self):
         self.client = Minio(
             settings.minio.endpoint,
@@ -24,7 +25,7 @@ class S3StorageService:
             secure=settings.minio.secure,
         )
         self._ensure_buckets()
-    
+
     def _ensure_buckets(self) -> None:
         """Create required buckets if they don't exist."""
         buckets = [
@@ -34,7 +35,7 @@ class S3StorageService:
             settings.minio.bucket_reports,
             settings.minio.bucket_references,
         ]
-        
+
         for bucket in buckets:
             try:
                 if not self.client.bucket_exists(bucket):
@@ -42,7 +43,7 @@ class S3StorageService:
                     logger.info(f"Created bucket: {bucket}")
             except S3Error as e:
                 logger.error(f"Failed to create bucket {bucket}: {e}")
-    
+
     def upload_file(
         self,
         bucket: str,
@@ -52,7 +53,7 @@ class S3StorageService:
     ) -> str:
         """
         Upload a file to S3.
-        
+
         Returns:
             Object path in format bucket/object_name
         """
@@ -68,7 +69,7 @@ class S3StorageService:
         except S3Error as e:
             logger.error(f"Upload failed: {e}")
             raise
-    
+
     def upload_data(
         self,
         bucket: str,
@@ -81,7 +82,7 @@ class S3StorageService:
         try:
             if isinstance(data, bytes):
                 data = BytesIO(data)
-            
+
             self.client.put_object(
                 bucket,
                 object_name,
@@ -94,7 +95,7 @@ class S3StorageService:
         except S3Error as e:
             logger.error(f"Upload failed: {e}")
             raise
-    
+
     def download_file(
         self,
         bucket: str,
@@ -109,7 +110,7 @@ class S3StorageService:
         except S3Error as e:
             logger.error(f"Download failed: {e}")
             raise
-    
+
     def get_object(self, bucket: str, object_name: str) -> bytes:
         """Get object data as bytes."""
         try:
@@ -121,7 +122,7 @@ class S3StorageService:
         finally:
             response.close()
             response.release_conn()
-    
+
     def delete_object(self, bucket: str, object_name: str) -> bool:
         """Delete object from S3."""
         try:
@@ -131,7 +132,7 @@ class S3StorageService:
         except S3Error as e:
             logger.error(f"Delete failed: {e}")
             return False
-    
+
     def object_exists(self, bucket: str, object_name: str) -> bool:
         """Check if object exists."""
         try:
@@ -139,7 +140,7 @@ class S3StorageService:
             return True
         except S3Error:
             return False
-    
+
     def get_object_info(self, bucket: str, object_name: str) -> dict:
         """Get object metadata."""
         try:
@@ -155,7 +156,7 @@ class S3StorageService:
         except S3Error as e:
             logger.error(f"Stat failed: {e}")
             raise
-    
+
     def list_objects(
         self,
         bucket: str,
@@ -166,17 +167,19 @@ class S3StorageService:
         objects = []
         try:
             for obj in self.client.list_objects(bucket, prefix=prefix, recursive=recursive):
-                objects.append({
-                    "name": obj.object_name,
-                    "size": obj.size,
-                    "last_modified": obj.last_modified,
-                    "etag": obj.etag,
-                })
+                objects.append(
+                    {
+                        "name": obj.object_name,
+                        "size": obj.size,
+                        "last_modified": obj.last_modified,
+                        "etag": obj.etag,
+                    }
+                )
         except S3Error as e:
             logger.error(f"List objects failed: {e}")
             raise
         return objects
-    
+
     def get_presigned_url(
         self,
         bucket: str,
@@ -185,7 +188,7 @@ class S3StorageService:
     ) -> str:
         """Get presigned URL for object download."""
         from datetime import timedelta
-        
+
         try:
             return self.client.presigned_get_object(
                 bucket,
@@ -195,11 +198,11 @@ class S3StorageService:
         except S3Error as e:
             logger.error(f"Presigned URL failed: {e}")
             raise
-    
+
     # ─────────────────────────────────────────────────────────────────────
     # Convenience methods for genomic data
     # ─────────────────────────────────────────────────────────────────────
-    
+
     def upload_fastq(
         self,
         project_id: int,
@@ -215,7 +218,7 @@ class S3StorageService:
             file_path,
             content_type="application/gzip",
         )
-    
+
     def upload_bam(
         self,
         project_id: int,
@@ -230,7 +233,7 @@ class S3StorageService:
             file_path,
             content_type="application/octet-stream",
         )
-    
+
     def upload_vcf(
         self,
         project_id: int,
@@ -245,11 +248,11 @@ class S3StorageService:
             file_path,
             content_type="application/gzip",
         )
-    
+
     def get_sample_files(self, project_id: int, sample_id: int) -> dict:
         """Get all files for a sample."""
         prefix = f"{project_id}/{sample_id}/"
-        
+
         return {
             "raw": self.list_objects(settings.minio.bucket_raw, prefix),
             "aligned": self.list_objects(settings.minio.bucket_aligned, prefix),
@@ -265,8 +268,8 @@ _s3_service: S3StorageService | None = None
 def get_s3_service() -> S3StorageService:
     """Get S3 storage service instance."""
     global _s3_service
-    
+
     if _s3_service is None:
         _s3_service = S3StorageService()
-    
+
     return _s3_service

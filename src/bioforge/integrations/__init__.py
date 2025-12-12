@@ -7,21 +7,20 @@ Provides clients for external bioinformatics databases:
 - Annotation: Unified variant annotation service
 """
 
-from .clinvar import ClinVarAPI, clinvar_api, get_clinical_significance
-from .gnomad import GnomADAPI, gnomad_api, get_variant_frequency
-from .annotation import VariantAnnotator, annotator, annotate_variant
+from .annotation import VariantAnnotator, annotate_variant, annotator
+from .clinvar import ClinVarAPI, clinvar_api
+from .gnomad import GnomADAPI, gnomad_api
+
 
 __all__ = [
     # ClinVar
     "ClinVarAPI",
-    "clinvar_api",
-    "get_clinical_significance",
     # gnomAD
-    "GnomADAPI", 
-    "gnomad_api",
-    "get_variant_frequency",
+    "GnomADAPI",
     # Annotation service
     "VariantAnnotator",
-    "annotator",
     "annotate_variant",
+    "annotator",
+    "clinvar_api",
+    "gnomad_api",
 ]

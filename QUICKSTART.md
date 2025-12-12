@@ -45,9 +45,9 @@ This single command will:
 | Service | URL |
 |---------|-----|
 | **Frontend** | http://localhost:3001 |
-| **Backend API** | http://localhost:8000 |
-| **API Documentation** | http://localhost:8000/docs |
-| **Health Check** | http://localhost:8000/health/ready |
+| **Backend API** | http://localhost:8001 |
+| **API Documentation** | http://localhost:8001/docs |
+| **Health Check** | http://localhost:8001/health/ready |
 
 ## Prerequisites
 
@@ -96,7 +96,7 @@ If you prefer manual control:
 # Terminal 1: Backend
 cd C:\Users\Compic\Documents\BioForge_edit_branch
 .\.venv\Scripts\Activate.ps1
-uvicorn bioforge.api.main:app --reload
+uvicorn bioforge.api.app:app --reload
 
 # Terminal 2: Worker
 .\.venv\Scripts\Activate.ps1

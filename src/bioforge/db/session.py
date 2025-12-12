@@ -15,6 +15,7 @@ from bioforge.config import settings
 
 class Base(DeclarativeBase):
     """Base class for all models."""
+
     pass
 
 
@@ -40,7 +41,7 @@ async_session_maker = async_sessionmaker(
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
     """
     Dependency for getting async database session.
-    
+
     Usage:
         @app.get("/items")
         async def get_items(session: AsyncSession = Depends(get_session)):
@@ -59,7 +60,7 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 async def get_session_context() -> AsyncGenerator[AsyncSession, None]:
     """
     Context manager for database sessions.
-    
+
     Usage:
         async with get_session_context() as session:
             ...

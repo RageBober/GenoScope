@@ -43,6 +43,9 @@ import {
 } from 'lucide-react';
 import axios from 'axios';
 
+// API Base URL - use environment variable or fallback
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:8000/api/v1';
+
 // VCF Analysis Component - Improved
 const VCFAnalysis: React.FC = () => {
   const [vcfFile, setVcfFile] = useState<File | null>(null);
@@ -70,7 +73,7 @@ const VCFAnalysis: React.FC = () => {
 
     try {
       // Upload VCF
-      const uploadResponse = await axios.post('http://localhost:8000/api/genomics/upload/vcf', formData, {
+      const uploadResponse = await axios.post(`${API_BASE_URL}/genomics/upload/vcf`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
       });
       
@@ -78,7 +81,7 @@ const VCFAnalysis: React.FC = () => {
       
       // Automatically annotate the uploaded file
       if (uploadResponse.data.file) {
-        const annotResponse = await axios.post('http://localhost:8000/api/genomics/annotate', {
+        const annotResponse = await axios.post(`${API_BASE_URL}/genomics/annotate`, {
           vcf_path: uploadResponse.data.file,
         });
         setAnnotations(annotResponse.data);
@@ -288,7 +291,7 @@ const ClinVarSearch: React.FC = () => {
       if (searchType === 'rsid') {
         // Clean up rsID
         const rsid = searchTerm.startsWith('rs') ? searchTerm : `rs${searchTerm}`;
-        response = await axios.get(`http://localhost:8000/api/genomics/clinvar/${rsid}`);
+        response = await axios.get(`${API_BASE_URL}/genomics/clinvar/${rsid}`);
       } else {
         // Parse position format: chr:position ref>alt
         const match = searchTerm.match(/(\w+):(\d+)\s+([ACGT]+)>([ACGT]+)/i);
@@ -296,7 +299,7 @@ const ClinVarSearch: React.FC = () => {
           throw new Error('Invalid format. Use: chr:position ref>alt (e.g., 17:43044295 G>A)');
         }
         const [, chr, pos, ref, alt] = match;
-        response = await axios.post('http://localhost:8000/api/genomics/variants/query', {
+        response = await axios.post(`${API_BASE_URL}/genomics/variants/query`, {
           chromosome: chr,
           position: parseInt(pos),
           ref,

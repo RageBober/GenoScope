@@ -1,18 +1,19 @@
 """Database models."""
 
-from .user import User
+from .job import Job, JobStatus, JobType
 from .project import Project
 from .sample import Sample, SampleStatus
-from .job import Job, JobStatus, JobType
+from .user import User
 from .variant import Variant
 
+
 __all__ = [
-    "User",
-    "Project",
-    "Sample",
-    "SampleStatus",
     "Job",
     "JobStatus",
     "JobType",
+    "Project",
+    "Sample",
+    "SampleStatus",
+    "User",
     "Variant",
 ]

@@ -14,7 +14,16 @@
       "Bash(python:*)",
       "Bash(uv pip install:*)",
       "Bash(alembic revision:*)",
-      "Bash(set:*)"
+      "Bash(set:*)",
+      "Bash(ruff check:*)",
+      "Bash(grep:*)",
+      "Bash(ls:*)",
+      "Bash(uv run uvicorn:*)",
+      "Bash(if exist .env type .env)",
+      "Bash(uvicorn:*)",
+      "Bash(pip install:*)",
+      "Bash(npm run dev:*)",
+      "Bash(git remote:*)"
     ],
     "deny": [],
     "ask": []

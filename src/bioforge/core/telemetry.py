@@ -4,19 +4,18 @@ OpenTelemetry Configuration.
 Provides distributed tracing and metrics collection.
 """
 
-from typing import Optional
-
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from opentelemetry.instrumentation.redis import RedisInstrumentor
-from opentelemetry.sdk.resources import Resource, SERVICE_NAME, SERVICE_VERSION
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 
 from bioforge.config import settings
 from bioforge.core.logging import get_logger
+
 
 logger = get_logger(__name__)
 
@@ -24,12 +23,12 @@ logger = get_logger(__name__)
 def setup_telemetry(
     service_name: str = "bioforge",
     service_version: str = "2.0.0",
-    otlp_endpoint: Optional[str] = None,
+    otlp_endpoint: str | None = None,
     console_export: bool = False,
 ) -> None:
     """
     Configure OpenTelemetry tracing.
-    
+
     Args:
         service_name: Name of the service
         service_version: Version of the service
@@ -37,29 +36,29 @@ def setup_telemetry(
         console_export: Export traces to console (for development)
     """
     # Create resource
-    resource = Resource.create({
-        SERVICE_NAME: service_name,
-        SERVICE_VERSION: service_version,
-        "deployment.environment": settings.env,
-    })
-    
+    resource = Resource.create(
+        {
+            SERVICE_NAME: service_name,
+            SERVICE_VERSION: service_version,
+            "deployment.environment": settings.env,
+        }
+    )
+
     # Create tracer provider
     provider = TracerProvider(resource=resource)
-    
+
     # Add exporters
     if console_export or settings.debug:
-        provider.add_span_processor(
-            BatchSpanProcessor(ConsoleSpanExporter())
-        )
-    
+        provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
+
     if otlp_endpoint:
         otlp_exporter = OTLPSpanExporter(endpoint=otlp_endpoint, insecure=True)
         provider.add_span_processor(BatchSpanProcessor(otlp_exporter))
         logger.info("OTLP exporter configured", endpoint=otlp_endpoint)
-    
+
     # Set global tracer provider
     trace.set_tracer_provider(provider)
-    
+
     logger.info(
         "Telemetry configured",
         service=service_name,
@@ -97,22 +96,24 @@ def get_tracer(name: str = __name__) -> trace.Tracer:
 
 
 # Convenience decorator for tracing functions
-def traced(name: Optional[str] = None):
+def traced(name: str | None = None):
     """
     Decorator to trace a function.
-    
+
     Usage:
         @traced("my-operation")
         async def my_function():
             ...
     """
+
     def decorator(func):
         import functools
-        
+
         span_name = name or func.__name__
         tracer = get_tracer(func.__module__)
-        
+
         if asyncio_iscoroutinefunction(func):
+
             @functools.wraps(func)
             async def async_wrapper(*args, **kwargs):
                 with tracer.start_as_current_span(span_name) as span:
@@ -124,8 +125,10 @@ def traced(name: Optional[str] = None):
                         span.record_exception(e)
                         span.set_status(trace.Status(trace.StatusCode.ERROR))
                         raise
+
             return async_wrapper
         else:
+
             @functools.wraps(func)
             def sync_wrapper(*args, **kwargs):
                 with tracer.start_as_current_span(span_name) as span:
@@ -137,8 +140,9 @@ def traced(name: Optional[str] = None):
                         span.record_exception(e)
                         span.set_status(trace.Status(trace.StatusCode.ERROR))
                         raise
+
             return sync_wrapper
-    
+
     return decorator
 
 
@@ -146,4 +150,5 @@ def asyncio_iscoroutinefunction(func) -> bool:
     """Check if function is a coroutine."""
     import asyncio
     import inspect
+
     return asyncio.iscoroutinefunction(func) or inspect.iscoroutinefunction(func)

@@ -1,14 +1,15 @@
 """Samples routes."""
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from bioforge.api.deps import SessionDep, CurrentActiveUser
+from bioforge.api.deps import CurrentActiveUser, SessionDep
 from bioforge.config import settings
-from bioforge.core.security import secure_filename, async_save_upload, validate_file
 from bioforge.core.exceptions import FileTooLargeError, InvalidFileTypeError
-from bioforge.models import Sample, Project, SampleStatus
+from bioforge.core.security import async_save_upload, secure_filename, validate_file
+from bioforge.models import Project, Sample, SampleStatus
+
 
 router = APIRouter(prefix="/samples", tags=["samples"])
 
@@ -16,6 +17,7 @@ router = APIRouter(prefix="/samples", tags=["samples"])
 # ─────────────────────────────────────────────────────────────────────────────
 # Schemas
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 class SampleCreate(BaseModel):
     name: str
@@ -43,9 +45,20 @@ class SampleResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class SampleUpdate(BaseModel):
+    """Schema for updating sample metadata."""
+
+    name: str | None = None
+    description: str | None = None
+    sample_type: str | None = None
+    organism: str | None = None
+    tissue: str | None = None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Routes
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 @router.get("", response_model=list[SampleResponse])
 async def list_samples(
@@ -54,14 +67,10 @@ async def list_samples(
     project_id: int | None = None,
 ):
     """List samples (optionally filtered by project)."""
-    query = (
-        select(Sample)
-        .join(Project)
-        .where(Project.owner_id == user.id)
-    )
+    query = select(Sample).join(Project).where(Project.owner_id == user.id)
     if project_id:
         query = query.where(Sample.project_id == project_id)
-    
+
     result = await session.execute(query)
     return result.scalars().all()
 
@@ -82,7 +91,7 @@ async def create_sample(
     )
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Project not found")
-    
+
     sample = Sample(
         name=data.name,
         description=data.description,
@@ -105,13 +114,36 @@ async def get_sample(
 ):
     """Get sample by ID."""
     result = await session.execute(
-        select(Sample)
-        .join(Project)
-        .where(Sample.id == sample_id, Project.owner_id == user.id)
+        select(Sample).join(Project).where(Sample.id == sample_id, Project.owner_id == user.id)
     )
     sample = result.scalar_one_or_none()
     if not sample:
         raise HTTPException(status_code=404, detail="Sample not found")
+    return sample
+
+
+@router.put("/{sample_id}", response_model=SampleResponse)
+async def update_sample(
+    sample_id: int,
+    data: SampleUpdate,
+    session: SessionDep,
+    user: CurrentActiveUser,
+):
+    """Update sample metadata."""
+    result = await session.execute(
+        select(Sample).join(Project).where(Sample.id == sample_id, Project.owner_id == user.id)
+    )
+    sample = result.scalar_one_or_none()
+    if not sample:
+        raise HTTPException(status_code=404, detail="Sample not found")
+
+    # Update only provided fields
+    update_data = data.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(sample, field, value)
+
+    await session.commit()
+    await session.refresh(sample)
     return sample
 
 
@@ -126,18 +158,16 @@ async def upload_fastq(
     """Upload FASTQ files for a sample."""
     # Get sample
     result = await session.execute(
-        select(Sample)
-        .join(Project)
-        .where(Sample.id == sample_id, Project.owner_id == user.id)
+        select(Sample).join(Project).where(Sample.id == sample_id, Project.owner_id == user.id)
     )
     sample = result.scalar_one_or_none()
     if not sample:
         raise HTTPException(status_code=404, detail="Sample not found")
-    
+
     # Save files
     sample_dir = settings.storage.samples_dir / str(sample.project_id) / str(sample.id)
     sample_dir.mkdir(parents=True, exist_ok=True)
-    
+
     # Save R1
     r1_filename = secure_filename(r1.filename or "r1.fastq.gz")
     r1_path = sample_dir / r1_filename
@@ -146,25 +176,27 @@ async def upload_fastq(
         validate_file(r1_path, settings.storage.allowed_extensions, settings.storage.max_file_size)
     except (FileTooLargeError, InvalidFileTypeError) as e:
         r1_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=e.status_code, detail=e.message)
-    
+        raise HTTPException(status_code=e.status_code, detail=e.message) from e
+
     sample.fastq_r1 = str(r1_path)
-    
+
     # Save R2 if provided
     if r2:
         r2_filename = secure_filename(r2.filename or "r2.fastq.gz")
         r2_path = sample_dir / r2_filename
         try:
             await async_save_upload(r2, r2_path, settings.storage.max_file_size)
-            validate_file(r2_path, settings.storage.allowed_extensions, settings.storage.max_file_size)
+            validate_file(
+                r2_path, settings.storage.allowed_extensions, settings.storage.max_file_size
+            )
         except (FileTooLargeError, InvalidFileTypeError) as e:
             r2_path.unlink(missing_ok=True)
-            raise HTTPException(status_code=e.status_code, detail=e.message)
+            raise HTTPException(status_code=e.status_code, detail=e.message) from e
         sample.fastq_r2 = str(r2_path)
-    
+
     sample.status = SampleStatus.UPLOADED.value
     await session.commit()
-    
+
     return {"status": "uploaded", "sample_id": sample.id}
 
 
@@ -176,13 +208,11 @@ async def delete_sample(
 ):
     """Delete sample."""
     result = await session.execute(
-        select(Sample)
-        .join(Project)
-        .where(Sample.id == sample_id, Project.owner_id == user.id)
+        select(Sample).join(Project).where(Sample.id == sample_id, Project.owner_id == user.id)
     )
     sample = result.scalar_one_or_none()
     if not sample:
         raise HTTPException(status_code=404, detail="Sample not found")
-    
+
     await session.delete(sample)
     await session.commit()

@@ -3,17 +3,22 @@
 Re-exports schemas from route modules for convenience.
 """
 
-from pydantic import BaseModel, EmailStr, Field
 from datetime import datetime
 from typing import Any
+
+from pydantic import BaseModel, EmailStr, Field
+
+from bioforge.config import settings
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Auth Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class UserCreate(BaseModel):
     """Schema for user registration."""
+
     email: EmailStr
     password: str = Field(..., min_length=8)
     full_name: str | None = None
@@ -21,19 +26,22 @@ class UserCreate(BaseModel):
 
 class UserLogin(BaseModel):
     """Schema for user login."""
+
     email: EmailStr
     password: str
 
 
 class Token(BaseModel):
     """JWT token response."""
+
     access_token: str
     refresh_token: str
-    token_type: str = "bearer"
+    token_type: str = settings.security.token_type
 
 
 class TokenPayload(BaseModel):
     """JWT token payload."""
+
     sub: str
     exp: datetime
     type: str
@@ -41,6 +49,7 @@ class TokenPayload(BaseModel):
 
 class UserResponse(BaseModel):
     """User response schema."""
+
     id: int
     email: str
     full_name: str | None
@@ -55,8 +64,10 @@ class UserResponse(BaseModel):
 # Project Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class ProjectCreate(BaseModel):
     """Schema for creating a project."""
+
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     reference_genome: str = "GRCh38"
@@ -64,6 +75,7 @@ class ProjectCreate(BaseModel):
 
 class ProjectUpdate(BaseModel):
     """Schema for updating a project."""
+
     name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = None
     reference_genome: str | None = None
@@ -71,6 +83,7 @@ class ProjectUpdate(BaseModel):
 
 class ProjectResponse(BaseModel):
     """Project response schema."""
+
     id: int
     name: str
     description: str | None
@@ -86,8 +99,10 @@ class ProjectResponse(BaseModel):
 # Sample Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class SampleCreate(BaseModel):
     """Schema for creating a sample."""
+
     name: str = Field(..., min_length=1, max_length=255)
     project_id: int
     description: str | None = None
@@ -98,6 +113,7 @@ class SampleCreate(BaseModel):
 
 class SampleUpdate(BaseModel):
     """Schema for updating a sample."""
+
     name: str | None = Field(None, min_length=1, max_length=255)
     description: str | None = None
     sample_type: str | None = None
@@ -106,6 +122,7 @@ class SampleUpdate(BaseModel):
 
 class SampleResponse(BaseModel):
     """Sample response schema."""
+
     id: int
     name: str
     description: str | None
@@ -129,8 +146,10 @@ class SampleResponse(BaseModel):
 # Job Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class JobCreate(BaseModel):
     """Schema for creating a job."""
+
     sample_id: int
     job_type: str = "full_pipeline"
     parameters: dict | None = None
@@ -138,6 +157,7 @@ class JobCreate(BaseModel):
 
 class JobResponse(BaseModel):
     """Job response schema."""
+
     id: int
     job_type: str
     status: str
@@ -159,8 +179,10 @@ class JobResponse(BaseModel):
 # Variant Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class VariantResponse(BaseModel):
     """Variant response schema."""
+
     id: int
     chromosome: str
     position: int
@@ -186,6 +208,7 @@ class VariantResponse(BaseModel):
 
 class VariantDetail(VariantResponse):
     """Full variant details."""
+
     gene_id: str | None
     transcript_id: str | None
     gnomad_af_popmax: float | None
@@ -200,6 +223,7 @@ class VariantDetail(VariantResponse):
 
 class VariantStats(BaseModel):
     """Variant statistics for a sample."""
+
     total: int
     snv: int
     indel: int
@@ -210,6 +234,7 @@ class VariantStats(BaseModel):
 
 class VariantFilter(BaseModel):
     """Filter parameters for variant queries."""
+
     chromosome: str | None = None
     gene: str | None = None
     impact: list[str] | None = None
@@ -223,8 +248,10 @@ class VariantFilter(BaseModel):
 # Common Schemas
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class PaginatedResponse(BaseModel):
     """Generic paginated response."""
+
     items: list[Any]
     total: int
     page: int
@@ -234,6 +261,7 @@ class PaginatedResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     """Health check response."""
+
     status: str
     version: str
     environment: str
@@ -241,6 +269,7 @@ class HealthResponse(BaseModel):
 
 class MessageResponse(BaseModel):
     """Simple message response."""
+
     message: str
     detail: str | None = None
 
@@ -250,30 +279,30 @@ class MessageResponse(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────────
 
 __all__ = [
-    # Auth
-    "UserCreate",
-    "UserLogin",
-    "Token",
-    "TokenPayload",
-    "UserResponse",
-    # Project
-    "ProjectCreate",
-    "ProjectUpdate",
-    "ProjectResponse",
-    # Sample
-    "SampleCreate",
-    "SampleUpdate",
-    "SampleResponse",
+    "HealthResponse",
     # Job
     "JobCreate",
     "JobResponse",
-    # Variant
-    "VariantResponse",
-    "VariantDetail",
-    "VariantStats",
-    "VariantFilter",
+    "MessageResponse",
     # Common
     "PaginatedResponse",
-    "HealthResponse",
-    "MessageResponse",
+    # Project
+    "ProjectCreate",
+    "ProjectResponse",
+    "ProjectUpdate",
+    # Sample
+    "SampleCreate",
+    "SampleResponse",
+    "SampleUpdate",
+    "Token",
+    "TokenPayload",
+    # Auth
+    "UserCreate",
+    "UserLogin",
+    "UserResponse",
+    "VariantDetail",
+    "VariantFilter",
+    # Variant
+    "VariantResponse",
+    "VariantStats",
 ]

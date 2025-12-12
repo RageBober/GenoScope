@@ -3,6 +3,8 @@
 Run worker with: uv run arq bioforge.workers.WorkerSettings
 """
 
+from typing import Any, ClassVar
+
 from arq import cron
 from arq.connections import RedisSettings
 
@@ -57,7 +59,7 @@ class WorkerSettings:
     """
 
     # Task functions available to workers
-    functions = [
+    functions: ClassVar[list[Any]] = [
         run_qc,
         run_alignment,
         run_variant_calling,
@@ -75,7 +77,7 @@ class WorkerSettings:
     keep_result_forever = False
 
     # Scheduled tasks (cron jobs)
-    cron_jobs = [
+    cron_jobs: ClassVar[list[Any]] = [
         # Run cleanup at 3 AM daily
         cron(cleanup_old_files, hour=3, minute=0),
     ]
@@ -157,10 +159,10 @@ class WorkerSettings:
 
 __all__ = [
     "WorkerSettings",
-    "get_redis_settings",
-    "run_qc",
-    "run_alignment",
-    "run_variant_calling",
-    "run_full_pipeline",
     "cleanup_old_files",
+    "get_redis_settings",
+    "run_alignment",
+    "run_full_pipeline",
+    "run_qc",
+    "run_variant_calling",
 ]

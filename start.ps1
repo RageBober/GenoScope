@@ -30,7 +30,7 @@ $Config = @{
     PythonMinVersion = "3.11"
     NodeMinVersion = "18.0"
     RequiredWSLDistro = "Ubuntu"
-    BackendPort = 8000
+    BackendPort = 8001  # Changed from 8000 (often used by other services)
     FrontendPort = 3001  # Changed from 3000 (often used by Grafana, etc.)
     RedisPort = 6379
 }
@@ -459,7 +459,7 @@ function Start-Backend {
     $startScript = @"
 cd "$ProjectRoot"
 .\.venv\Scripts\Activate.ps1
-uvicorn bioforge.api.main:app --host 0.0.0.0 --port $($Config.BackendPort) --reload
+uvicorn bioforge.api.app:app --host 0.0.0.0 --port $($Config.BackendPort) --reload
 "@
     
     $encodedScript = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($startScript))

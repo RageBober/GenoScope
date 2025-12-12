@@ -36,7 +36,11 @@ import {
   Database,
   Info,
   CheckCircle,
+  AlertCircle,
 } from 'lucide-react';
+import { projectsAPI, samplesAPI, jobsAPI } from '../services/api';
+
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:8000/api/v1';
 
 const Analysis: React.FC = () => {
   const navigate = useNavigate();
@@ -46,6 +50,7 @@ const Analysis: React.FC = () => {
   const [parameters, setParameters] = useState<any>({});
   const [referenceGenome, setReferenceGenome] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [projectName, setProjectName] = useState('');
   const [description, setDescription] = useState('');
 
@@ -100,10 +105,79 @@ const Analysis: React.FC = () => {
 
   const handleSubmit = async () => {
     setIsSubmitting(true);
-    // Simulate submission
-    setTimeout(() => {
-      navigate('/dashboard');
-    }, 2000);
+    setSubmitError(null);
+
+    try {
+      // 1. Create project
+      const project = await projectsAPI.createProject({
+        name: projectName || `Analysis ${new Date().toISOString().slice(0, 10)}`,
+        description: description || undefined,
+        reference_genome: referenceGenome || 'GRCh38',
+      });
+
+      // 2. Create sample
+      const sample = await samplesAPI.createSample({
+        name: projectName || `Sample ${Date.now()}`,
+        project_id: project.id,
+        sample_type: analysisType,
+        description: description || undefined,
+      });
+
+      // 3. Upload files to sample (if any FASTQ files)
+      const fastqFiles = uploadedFiles.filter(f =>
+        f.name.endsWith('.fastq') ||
+        f.name.endsWith('.fastq.gz') ||
+        f.name.endsWith('.fq') ||
+        f.name.endsWith('.fq.gz')
+      );
+
+      if (fastqFiles.length > 0) {
+        const formData = new FormData();
+        formData.append('r1', fastqFiles[0]);
+        if (fastqFiles.length > 1) {
+          formData.append('r2', fastqFiles[1]);
+        }
+
+        const token = localStorage.getItem('access_token');
+        const uploadResponse = await fetch(`${API_BASE_URL}/samples/${sample.id}/upload`, {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: formData,
+        });
+
+        if (!uploadResponse.ok) {
+          const errorData = await uploadResponse.json().catch(() => ({}));
+          throw new Error(errorData.detail || 'Failed to upload files');
+        }
+      }
+
+      // 4. Determine job type based on analysis type
+      const jobTypeMap: Record<string, string> = {
+        'rna-seq': 'full_pipeline',
+        'wgs': 'full_pipeline',
+        'chip-seq': 'full_pipeline',
+        'variant-calling': 'variant_calling',
+      };
+      const jobType = jobTypeMap[analysisType] || 'full_pipeline';
+
+      // 5. Create job
+      const job = await jobsAPI.createJob({
+        sample_id: sample.id,
+        job_type: jobType,
+        parameters: {
+          reference_genome: referenceGenome || 'GRCh38',
+        },
+      });
+
+      // 6. Navigate to results page
+      navigate(`/results/${job.id}`);
+    } catch (err: unknown) {
+      console.error('Submit failed:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Failed to submit analysis';
+      setSubmitError(errorMessage);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const removeFile = (index: number) => {
@@ -339,6 +413,13 @@ const Analysis: React.FC = () => {
                   Submitting your analysis job...
                 </Alert>
                 <LinearProgress sx={{ mt: 2 }} />
+              </Box>
+            )}
+            {submitError && (
+              <Box sx={{ mt: 3 }}>
+                <Alert severity="error" icon={<AlertCircle size={20} />}>
+                  {submitError}
+                </Alert>
               </Box>
             )}
           </Box>
